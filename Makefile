@@ -136,6 +136,12 @@ compare-base-image-configs: ## Compare base_images.yaml with ConfigMap template 
 generate-vllm-arch-list: ## Regenerate pkg/catalog/vllm_model_arch_list.txt.
 	@./hack/generate_vllm_arch_list.sh
 
+.PHONY: generate-chunksizes
+generate-chunksizes: ## Regenerate pkg/cache/dacs/chunksize/chunksizes_generated.go from models.yaml (fetches safetensors headers from HuggingFace).
+	go run ./hack/gen-chunksizes/main.go \
+		-models pkg/cache/dacs/chunksize/models.yaml \
+		-out pkg/cache/dacs/chunksize/chunksizes_generated.go
+
 ## --------------------------------------
 ## Unit Tests
 ## --------------------------------------
@@ -641,7 +647,7 @@ vet: ## Run go vet against code.
 lint: $(GOLANGCI_LINT) ## Run golangci-lint and layout checks against code.
 	$(GOLANGCI_LINT) run -v
 	./hack/verify-accelerator-strings.sh
-	
+
 .PHONY: lint-fix
 lint-fix: $(GOLANGCI_LINT) ## Run golangci-lint against code.
 	$(GOLANGCI_LINT) run --fix

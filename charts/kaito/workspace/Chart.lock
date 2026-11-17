@@ -8,8 +8,11 @@ dependencies:
 - name: local-csi-driver
   repository: oci://localcsidriver.azurecr.io/acstor/charts
   version: 0.4.3
+- name: dacs
+  repository: ""
+  version: 0.1.0-pr189.71faac8
 - name: productionstack
   repository: oci://mcr.microsoft.com/aks/kaito/helm
   version: 0.5.2
-digest: sha256:e30354565d1c63cd17fd45e944eafbfb84552a3aa8dade2ad701c88e7537fd38
-generated: "2026-12-02T23:20:56.613522991Z"
+digest: sha256:79cb37ae5d7345af30b0b950aa0eb196cd8e6c96f1e104e5c4dd6eb4c951a3b3
+generated: "2026-12-03T20:20:24.1386976+05:30"

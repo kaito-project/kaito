@@ -12,6 +12,7 @@
 # limitations under the License.
 
 import codecs
+import json
 import logging
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -44,7 +45,8 @@ def flatten_config_to_cli_args(config, prefix=""):
     cli_args = []
     for key, value in config.items():
         if isinstance(value, dict):
-            cli_args.extend(flatten_config_to_cli_args(value, prefix=f"{prefix}{key}_"))
+            # Dict fields (e.g. gradient_checkpointing_kwargs) are parsed from a JSON string.
+            cli_args.extend([f"--{prefix}{key}", json.dumps(value)])
         elif isinstance(value, list):
             cli_arg = f"--{prefix}{key}"
             cli_args.append(cli_arg)

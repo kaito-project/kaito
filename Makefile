@@ -175,6 +175,7 @@ inference-api-e2e: ## Run inference API e2e tests with pytest.
 	pip install pytest-cov
 	pytest --cov -o log_cli=true -o log_cli_level=INFO presets/workspace/inference/vllm
 	pytest --cov -o log_cli=true -o log_cli_level=INFO presets/workspace/inference/text-generation
+	pytest --cov -o log_cli=true -o log_cli_level=INFO presets/workspace/tuning/text-generation/test_parser.py
 
 # Ginkgo configurations
 GINKGO_FOCUS ?=

@@ -168,7 +168,7 @@ The current [service-average aggregator](https://github.com/kaito-project/keda-k
 
 ### Future work
 
-Native KV utilization (fraction, not percent), engine-local latency histograms, and reset-aware generation-token rates remain observational in v1. Histogram means are not P95 or client-visible P/D latency. Later derived signals require identity/deduplication, sufficient observations, full coverage, and an authenticated adapter. A KV guard should block unsafe contraction without requiring high KV usage for expansion; simply appending KV to today's AND list is incorrect. Raw KV events and counters are not queued-work metrics. These extensions do not replace candidate drain.
+KV-cache utilization and latency metrics are monitoring-only in v1. Future versions may use them to refine scaling decisions, while retaining per-Workspace draining before scale-down.
 
 ## Implementation and acceptance
 

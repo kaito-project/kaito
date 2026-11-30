@@ -101,13 +101,10 @@ Bounds count Workspaces, do not reserve quota, and must reflect model parallelis
 
 ### Validation and projection
 
-- Require `version: v1alpha1`; reject malformed input, unsupported versions, duplicate/unknown keys, and roles absent from `spec.roles`. Limit decoded size (proposed 16 KiB); reject recursive aliases and excessive expansion.
-- The role-key allowlist is exactly the scalar keys and `metrics` shown above. Require string integer bounds `1 <= min-replicas <= max-replicas <= MaxInt32`, `combinepolicy: AND`, and exactly one role-appropriate gauge as shown: prefill waiting or decode running, with `modelpod`/`service-avg`.
-- Thresholds must be finite and non-negative, with `downthreshold < upthreshold`; equality holds. Behavior scalars use strings and version-pinned scaler defaults when omitted. Validate stabilization windows `[0, 3600]` seconds and HPA policy periods `[1, 1800]` seconds. Generated behavior must match supported Kubernetes/KEDA versions and feature gates.
-- Reject non-nil replicas with a policy, global `scaledobject.kaito.sh/*` settings on MRI, arbitrary KEDA fields, scrape URLs, metric names, ownership markers, derived queries, and per-direction HPA tolerance.
-- Validate create/update, including annotation-only updates, and revalidate persisted state during reconciliation. Invalid updates must not silently replace or disable working policy.
-- On matching **child metadata**, serialize metrics to `scaledobject.kaito.sh/metrics`, prefix scalar keys with `scaledobject.kaito.sh/`, and set `scaledobject.kaito.sh/auto-provision: "true"`. Preserve unrelated metadata; remove stale adapter-owned keys.
-- Add controller-owned parent UID and policy digest markers. Scaler verifies the live owner and accepted parent policy; annotations alone do not prove ownership. Filter policy/control markers out of child templates, Workspaces, and pods; retain ordinary annotation propagation.
+- Use one native metric per role: waiting requests for prefill, running requests for decode. Configure positive replica bounds and separate up/down thresholds; reuse scaler defaults for optional behavior settings.
+- Managed roles leave `replicas` unset so MRI and HPA do not compete. Keep scaling policy role-specific rather than applying global scaler settings to both roles.
+- Project each policy onto the matching child InferenceSet's **metadata** as `scaledobject.kaito.sh/*` annotations, including `auto-provision: "true"`. Preserve unrelated metadata and remove stale projected settings.
+- Verify the parent owner and track the applied policy. Keep policy/control annotations out of workload templates and pods; invalid updates must not replace a working policy.
 
 Annotations reuse the optional scaler vocabulary while policy evolves. Typed fields or a separate policy resource remain future alternatives; any migration must preserve one authoritative policy source.
 
@@ -179,7 +176,7 @@ Implement schema/defaulting/migration and projection/status first; then scaler e
 
 | Layer | Required implementation evidence |
 | --- | --- |
-| Parser/admission | Versions, duplicate/unknown keys, size/aliases, bounds/thresholds/HPA ranges, role reorder, conflicts, external overlap/migration, annotation-only updates. Raw create/update through API-server schema defaulting plus mutation/validation for base and Helm installs/upgrades; read back nil managed/external replicas, legacy default one, and rejection of explicit-count conflicts. |
+| Parser/admission | Role policies, replica ownership, external-mode migration, and annotation-only updates. Raw create/update through API-server schema defaulting plus mutation/validation for base and Helm installs/upgrades; read back nil managed/external replicas, legacy default one, and rejection of explicit-count conflicts. |
 | Reconciliation/lifecycle | Correct projection/filtering and stale-key removal; digest/drift/UID recreation; one autoscaler per role; manual conflicts; standalone compatibility; missing components; removal/disable/restarts; cleanup before new writers and no count restoration. |
 | Metrics/control | Decode endpoint, identity isolation, per-Workspace deduplication, full/partial failures, missing/stale/invalid versus genuine zero, readiness, bounds, hysteresis, stabilization/rate limits; metric loss never downscales. |
 | P/D load/failure | Role-specific bursts, cold starts/quota failures, long generation/KV transfers, drain timeout/restart, concurrent rollout and scale-up cancellation. Compare client latency/errors, scaling delay, ready capacity, and GPU cost against fixed capacity. |

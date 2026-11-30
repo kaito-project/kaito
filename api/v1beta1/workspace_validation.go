@@ -129,7 +129,6 @@ func (w *Workspace) ValidateUpdate(ctx context.Context, old *Workspace) (errs *a
 	// Validate speculative decoding annotation on updates too.
 	errs = errs.Also(w.validateAnnotations())
 	errs = errs.Also(w.validateSpeculativeDecoding(ctx))
-	errs = errs.Also(w.validateAdapterNamePrefix())
 	if w.Tuning != nil {
 		errs = errs.Also(w.Tuning.validateUpdate(old.Tuning).ViaField("tuning"))
 	}
@@ -145,7 +144,6 @@ func (w *Workspace) ValidateCreate(ctx context.Context) (errs *apis.FieldError) 
 	errs = errs.Also(w.validateNodeClassNameAnnotation(ctx))
 	errs = errs.Also(w.validateCapacityTypeAnnotation(ctx))
 	errs = errs.Also(w.validateSpeculativeDecoding(ctx))
-	errs = errs.Also(w.validateAdapterNamePrefix())
 	if w.Inference != nil {
 		bypassResourceChecks := false
 		if w.GetAnnotations() != nil {

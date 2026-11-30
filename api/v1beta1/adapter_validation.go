@@ -62,19 +62,6 @@ func inferenceAdapters(w *Workspace) []AdapterSpec {
 	return w.Inference.Adapters
 }
 
-func (w *Workspace) adapterNamePrefixEnabled() bool {
-	return w.GetAnnotations()[AnnotationEnableAdapterNamePrefix] == "true" && len(inferenceAdapters(w)) > 0
-}
-
-func (w *Workspace) validateAdapterNamePrefix() *apis.FieldError {
-	presetName := ""
-	if w.Inference != nil && w.Inference.Preset != nil {
-		presetName = string(w.Inference.Preset.Name)
-	}
-	return loraadapter.ValidatePrefixOptIn(w.GetAnnotations(), AnnotationEnableAdapterNamePrefix, presetName,
-		GetWorkspaceRuntimeName(w), "metadata.annotations")
-}
-
 // validateAdapterVolumes enforces the adapter volume allowlist. old is nil on
 // create; on update, adapters whose volume is unchanged are not re-checked.
 func (w *Workspace) validateAdapterVolumes(old *Workspace) *apis.FieldError {
@@ -93,22 +80,20 @@ func (w *Workspace) validateChildAdapterImmutability(old *Workspace) *apis.Field
 	if !loraadapter.IsInferenceSetOwned(old, WorkspaceCreatedByInferenceSetLabel, GroupVersion.Group) {
 		return nil
 	}
-	return loraadapter.ValidateImmutable(inferenceAdapters(w), inferenceAdapters(old), w.GetAnnotations(), old.GetAnnotations(),
-		AnnotationEnableAdapterNamePrefix, "inference.adapters", "metadata.annotations", loraadapter.ChildImmutableMessage)
+	return loraadapter.ValidateImmutable(inferenceAdapters(w), inferenceAdapters(old), "inference.adapters", loraadapter.ChildImmutableMessage)
 }
 
-// validateAdapterNamePrefixConfig rejects an inference config that overrides
-// served-model-name while adapter names are prefixed with it. Pass a nil old on
-// create. On update it runs only when the adapters, the annotation, or the
-// config name changed, so a later ConfigMap edit does not block unrelated
-// updates. A ConfigMap that is missing or unparsable is reported by
+// validateAdapterNamePrefixConfig rejects a vLLM inference config that
+// overrides served-model-name when adapters are set, because adapter IDs are
+// prefixed with it. Pass a nil old on create. On update it runs only when the
+// adapters or the config name changed, so a later ConfigMap edit does not
+// block unrelated updates. A ConfigMap that is missing or unparsable is reported by
 // validateInferenceConfig, not here.
 func (w *Workspace) validateAdapterNamePrefixConfig(ctx context.Context, old *Workspace) *apis.FieldError {
-	if !w.adapterNamePrefixEnabled() || w.Inference.Config == "" || GetWorkspaceRuntimeName(w) != model.RuntimeNameVLLM {
+	if len(inferenceAdapters(w)) == 0 || w.Inference.Config == "" || GetWorkspaceRuntimeName(w) != model.RuntimeNameVLLM {
 		return nil
 	}
 	if old != nil && old.Inference != nil && w.Inference.Config == old.Inference.Config &&
-		w.GetAnnotations()[AnnotationEnableAdapterNamePrefix] == old.GetAnnotations()[AnnotationEnableAdapterNamePrefix] &&
 		apiequality.Semantic.DeepEqual(inferenceAdapters(w), inferenceAdapters(old)) {
 		return nil
 	}
@@ -127,7 +112,7 @@ func (w *Workspace) validateAdapterNamePrefixConfig(ctx context.Context, old *Wo
 	parseErr := yaml.Unmarshal([]byte(cm.Data["inference_config.yaml"]), &cfg)
 	if parseErr == nil && loraadapter.HasServedModelNameOverride(cfg.VLLM) {
 		return apis.ErrGeneric(
-			fmt.Sprintf("inference config must not set served-model-name when %s is \"true\"; adapter IDs are prefixed with the served model name", AnnotationEnableAdapterNamePrefix),
+			"inference config must not set served-model-name when adapters are specified; adapter IDs are prefixed with the served model name",
 			"inference.config",
 		)
 	}

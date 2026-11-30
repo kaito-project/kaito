@@ -366,13 +366,16 @@ func validatePVCMounted(workspaceObj *kaitov1beta1.Workspace, pvcName string) {
 	})
 }
 
-func validateAdapterLoadedInVLLM(workspaceObj *kaitov1beta1.Workspace, adapterName string) {
+// validateAdapterLoadedInVLLM checks that vLLM serves the adapter as
+// "<servedModelName>/<adapterName>".
+func validateAdapterLoadedInVLLM(workspaceObj *kaitov1beta1.Workspace, servedModelName, adapterName string) {
 	deploymentName := workspaceObj.Name
+	adapterID := fmt.Sprintf("%q", servedModelName+"/"+adapterName)
 	execOption := corev1.PodExecOptions{
 		Command: []string{
 			"bash",
 			"-c",
-			"apt-get update && apt-get install curl -y; curl -s 127.0.0.1:5000/v1/models | grep " + adapterName,
+			"apt-get update && apt-get install curl -y; curl -s 127.0.0.1:5000/v1/models | grep -F '" + adapterID + "'",
 		},
 		Container: deploymentName,
 		Stdout:    true,
@@ -505,7 +508,7 @@ var _ = Describe("Workspace Preset", func() {
 		}
 		validateInitContainers(workspaceObj, expectedInitContainers)
 
-		validateAdapterLoadedInVLLM(workspaceObj, phi4AdapterName)
+		validateAdapterLoadedInVLLM(workspaceObj, PresetPhi4MiniModel, phi4AdapterName)
 	})
 
 	It("should create a phi4 workspace with volume-based adapter successfully", utils.GinkgoLabelA100Required, func() {
@@ -551,7 +554,7 @@ var _ = Describe("Workspace Preset", func() {
 		// Key volume adapter validations
 		validateNoAdapterInitContainer(workspaceObj)
 		validatePVCMounted(workspaceObj, pvcName)
-		validateAdapterLoadedInVLLM(workspaceObj, volumeAdapterName)
+		validateAdapterLoadedInVLLM(workspaceObj, PresetPhi4MiniModel, volumeAdapterName)
 	})
 
 })

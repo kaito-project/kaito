@@ -28,7 +28,6 @@ import (
 )
 
 const (
-	prefixOn          = "true"
 	childImmutableMsg = "adapters are immutable on a Workspace created by an InferenceSet"
 	isImmutableMsg    = "adapters are immutable; delete and recreate the InferenceSet"
 	servedNameMsg     = "must not set served-model-name"
@@ -90,50 +89,6 @@ func assertContains(t *testing.T, err *apis.FieldError, want string, expect bool
 	if got := strings.Contains(errString(err), want); got != expect {
 		t.Fatalf("error containing %q = %v, want %v; err: %v", want, got, expect, err)
 	}
-}
-
-func TestWorkspaceValidateAdapterNamePrefixAnnotation(t *testing.T) {
-	ctx := adapterTestCtx(t)
-	key := AnnotationEnableAdapterNamePrefix
-	tests := []struct {
-		name    string
-		ws      *Workspace
-		wantErr string
-	}{
-		{name: "true with vLLM preset", ws: prefixWorkspace("test-vllm-only", map[string]string{key: "true"}, imageAdapter("a"))},
-		{name: "false", ws: prefixWorkspace("test-vllm-only", map[string]string{key: "false"})},
-		{name: "invalid value", ws: prefixWorkspace("test-vllm-only", map[string]string{key: "yes"}), wantErr: `invalid value "yes"`},
-		{
-			name:    "transformers runtime",
-			ws:      prefixWorkspace("test-validation", map[string]string{key: "true", AnnotationWorkspaceRuntime: string(model.RuntimeNameHuggingfaceTransformers)}),
-			wantErr: "requires the vLLM runtime",
-		},
-		{
-			name: "no preset",
-			ws: &Workspace{
-				ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "kaito", Annotations: map[string]string{key: "true"}},
-				Inference:  &InferenceSpec{Template: &v1.PodTemplateSpec{}},
-			},
-			wantErr: "requires a preset inference",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.ws.Validate(ctx)
-			if tt.wantErr == "" {
-				assertContains(t, err, key, false)
-				return
-			}
-			assertContains(t, err, tt.wantErr, true)
-			assertContains(t, err, "metadata.annotations["+key+"]", true)
-		})
-	}
-
-	t.Run("invalid value rejected on update", func(t *testing.T) {
-		old := prefixWorkspace("test-vllm-only", nil)
-		ws := prefixWorkspace("test-vllm-only", map[string]string{key: "1"})
-		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), `invalid value "1"`, true)
-	})
 }
 
 func TestWorkspaceValidateAdapterCreateRules(t *testing.T) {
@@ -213,16 +168,10 @@ func TestWorkspaceValidateInferenceSetChildAdapterUpdate(t *testing.T) {
 			reject: true,
 		},
 		{
-			name:   "child annotation toggled",
-			old:    childMeta(prefixWorkspace("test-vllm-only", nil, imageAdapter("a"))),
-			new:    childMeta(prefixWorkspace("test-vllm-only", map[string]string{AnnotationEnableAdapterNamePrefix: prefixOn}, imageAdapter("a"))),
-			reject: true,
-		},
-		{
 			name: "child metadata update by controller",
-			old:  childMeta(prefixWorkspace("test-vllm-only", map[string]string{AnnotationEnableAdapterNamePrefix: prefixOn}, imageAdapter("a"))),
+			old:  childMeta(prefixWorkspace("test-vllm-only", nil, imageAdapter("a"))),
 			new: func() *Workspace {
-				ws := childMeta(prefixWorkspace("test-vllm-only", map[string]string{AnnotationEnableAdapterNamePrefix: prefixOn, AnnotationEnableSpeculativeDecoding: "true"}, imageAdapter("a")))
+				ws := childMeta(prefixWorkspace("test-vllm-only", map[string]string{AnnotationEnableSpeculativeDecoding: "true"}, imageAdapter("a")))
 				ws.Labels["team"] = "x"
 				return ws
 			}(),
@@ -242,42 +191,42 @@ func TestWorkspaceValidateInferenceSetChildAdapterUpdate(t *testing.T) {
 
 func TestWorkspaceValidateAdapterNamePrefixConfig(t *testing.T) {
 	ctx := adapterTestCtx(t)
-	on := map[string]string{AnnotationEnableAdapterNamePrefix: prefixOn}
 	withConfig := func(ws *Workspace, cm string) *Workspace {
 		ws.Inference.Config = cm
 		return ws
 	}
 	t.Run("create rejects served-model-name override", func(t *testing.T) {
 		for _, cm := range []string{"override-dash", "override-underscore"} {
-			ws := withConfig(prefixWorkspace("test-vllm-only", on, imageAdapter("a")), cm)
+			ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), cm)
 			assertContains(t, ws.Validate(ctx), servedNameMsg, true)
 		}
 	})
-	t.Run("create allows override without the annotation", func(t *testing.T) {
-		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-dash")
+	t.Run("create allows override without adapters", func(t *testing.T) {
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil), "override-dash")
 		assertContains(t, ws.Validate(ctx), servedNameMsg, false)
 	})
-	t.Run("create allows override without adapters", func(t *testing.T) {
-		ws := withConfig(prefixWorkspace("test-vllm-only", on), "override-dash")
+	t.Run("create allows override on the transformers runtime", func(t *testing.T) {
+		ws := withConfig(prefixWorkspace("test-validation",
+			map[string]string{AnnotationWorkspaceRuntime: string(model.RuntimeNameHuggingfaceTransformers)}, imageAdapter("a")), "override-dash")
 		assertContains(t, ws.Validate(ctx), servedNameMsg, false)
 	})
 	t.Run("create allows config without the override", func(t *testing.T) {
-		ws := withConfig(prefixWorkspace("test-vllm-only", on, imageAdapter("a")), "plain")
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "plain")
 		assertContains(t, ws.Validate(ctx), servedNameMsg, false)
 	})
-	t.Run("update enabling the annotation rejects override", func(t *testing.T) {
-		old := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-dash")
-		ws := withConfig(prefixWorkspace("test-vllm-only", on, imageAdapter("a")), "override-dash")
+	t.Run("update adding adapters rejects override", func(t *testing.T) {
+		old := withConfig(prefixWorkspace("test-vllm-only", nil), "override-dash")
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-dash")
 		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), servedNameMsg, true)
 	})
 	t.Run("update switching config to an override is rejected", func(t *testing.T) {
-		old := withConfig(prefixWorkspace("test-vllm-only", on, imageAdapter("a")), "plain")
-		ws := withConfig(prefixWorkspace("test-vllm-only", on, imageAdapter("a")), "override-underscore")
+		old := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "plain")
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-underscore")
 		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), servedNameMsg, true)
 	})
 	t.Run("unrelated update is not blocked by a later ConfigMap override", func(t *testing.T) {
-		old := withConfig(prefixWorkspace("test-vllm-only", on, imageAdapter("a")), "override-dash")
-		ws := withConfig(prefixWorkspace("test-vllm-only", on, imageAdapter("a")), "override-dash")
+		old := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-dash")
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-dash")
 		ws.Labels = map[string]string{"team": "x"}
 		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), servedNameMsg, false)
 	})
@@ -295,21 +244,18 @@ func TestInferenceSetValidateAdapterImmutability(t *testing.T) {
 		is.Spec.Template.Inference.Adapters = adapters
 		return is
 	}
-	on := map[string]string{AnnotationEnableAdapterNamePrefix: prefixOn}
-	base := newIS(on, 1, imageAdapter("a"), imageAdapter("b"))
+	base := newIS(nil, 1, imageAdapter("a"), imageAdapter("b"))
 	tests := []struct {
 		name   string
 		is     *InferenceSet
 		reject bool
 	}{
-		{name: "adapter added", is: newIS(on, 1, imageAdapter("a"), imageAdapter("b"), imageAdapter("c")), reject: true},
-		{name: "adapter removed", is: newIS(on, 1, imageAdapter("a")), reject: true},
-		{name: "adapters reordered", is: newIS(on, 1, imageAdapter("b"), imageAdapter("a")), reject: true},
-		{name: "adapter source changed", is: newIS(on, 1, imageAdapter("a"), volumeAdapter("b", pvcVolume)), reject: true},
-		{name: "annotation removed", is: newIS(nil, 1, imageAdapter("a"), imageAdapter("b")), reject: true},
-		{name: "annotation set to false", is: newIS(map[string]string{AnnotationEnableAdapterNamePrefix: "false"}, 1, imageAdapter("a"), imageAdapter("b")), reject: true},
-		{name: "replicas changed", is: newIS(on, 3, imageAdapter("a"), imageAdapter("b"))},
-		{name: "unrelated annotation added", is: newIS(map[string]string{AnnotationEnableAdapterNamePrefix: prefixOn, "x": "y"}, 1, imageAdapter("a"), imageAdapter("b"))},
+		{name: "adapter added", is: newIS(nil, 1, imageAdapter("a"), imageAdapter("b"), imageAdapter("c")), reject: true},
+		{name: "adapter removed", is: newIS(nil, 1, imageAdapter("a")), reject: true},
+		{name: "adapters reordered", is: newIS(nil, 1, imageAdapter("b"), imageAdapter("a")), reject: true},
+		{name: "adapter source changed", is: newIS(nil, 1, imageAdapter("a"), volumeAdapter("b", pvcVolume)), reject: true},
+		{name: "replicas changed", is: newIS(nil, 3, imageAdapter("a"), imageAdapter("b"))},
+		{name: "unrelated annotation added", is: newIS(map[string]string{"x": "y"}, 1, imageAdapter("a"), imageAdapter("b"))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

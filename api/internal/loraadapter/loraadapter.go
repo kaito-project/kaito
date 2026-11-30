@@ -25,71 +25,29 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"knative.dev/pkg/apis"
-
-	"github.com/kaito-project/kaito/pkg/model"
 )
 
 const (
 	// ImmutableMessage is reported when an InferenceSet update changes its
-	// adapters or the adapter-name-prefix annotation.
+	// adapters.
 	ImmutableMessage = "adapters are immutable; delete and recreate the InferenceSet"
 	// ChildImmutableMessage is reported when a Workspace created by an
 	// InferenceSet is edited directly to change the same values.
 	ChildImmutableMessage = "adapters are immutable on a Workspace created by an InferenceSet; delete and recreate the InferenceSet"
 
 	inferenceSetKind = "InferenceSet"
-
-	prefixEnabled  = "true"
-	prefixDisabled = "false"
 )
 
 // allowedVolumeTypes are the VolumeSource members (by JSON name) accepted as an
 // adapter source. Node-local types such as hostPath are deliberately excluded.
 var allowedVolumeTypes = []string{"persistentVolumeClaim", "csi", "azureFile", "nfs"}
 
-// ValidatePrefixOptIn validates the adapter-name-prefix annotation value and
-// that "true" is only used with a vLLM preset. path is the annotations field
-// path, e.g. "metadata.annotations".
-func ValidatePrefixOptIn(annotations map[string]string, annotationKey, presetName string, runtime model.RuntimeName, path string) *apis.FieldError {
-	val, present := annotations[annotationKey]
-	if !present || val == prefixDisabled {
-		return nil
-	}
-	fieldPath := fmt.Sprintf("%s[%s]", path, annotationKey)
-	if val != prefixEnabled {
-		return apis.ErrInvalidValue(
-			fmt.Sprintf("annotation %s has invalid value %q; expected %q or %q", annotationKey, val, prefixEnabled, prefixDisabled),
-			fieldPath,
-		)
-	}
-	if presetName == "" {
-		return apis.ErrGeneric(
-			fmt.Sprintf("%s requires a preset inference; remove the annotation or set a preset name", annotationKey),
-			fieldPath,
-		)
-	}
-	if runtime != model.RuntimeNameVLLM {
-		return apis.ErrGeneric(
-			fmt.Sprintf("%s requires the vLLM runtime; the effective runtime is %q", annotationKey, runtime),
-			fieldPath,
-		)
+// ValidateImmutable rejects any change to the adapter list (order-sensitive).
+func ValidateImmutable[T any](newAdapters, oldAdapters []T, adaptersPath, msg string) *apis.FieldError {
+	if !apiequality.Semantic.DeepEqual(newAdapters, oldAdapters) {
+		return apis.ErrGeneric(msg, adaptersPath)
 	}
 	return nil
-}
-
-// ValidateImmutable rejects any change to the adapter list (order-sensitive)
-// or to the presence or value of annotationKey.
-func ValidateImmutable[T any](newAdapters, oldAdapters []T, newAnnotations, oldAnnotations map[string]string,
-	annotationKey, adaptersPath, annotationsPath, msg string) (errs *apis.FieldError) {
-	if !apiequality.Semantic.DeepEqual(newAdapters, oldAdapters) {
-		errs = errs.Also(apis.ErrGeneric(msg, adaptersPath))
-	}
-	newVal, newOK := newAnnotations[annotationKey]
-	oldVal, oldOK := oldAnnotations[annotationKey]
-	if newOK != oldOK || newVal != oldVal {
-		errs = errs.Also(apis.ErrGeneric(msg, fmt.Sprintf("%s[%s]", annotationsPath, annotationKey)))
-	}
-	return errs
 }
 
 // IsInferenceSetOwned reports whether obj was created by a KAITO InferenceSet,

@@ -37,7 +37,6 @@ const (
 var (
 	pvcVolume      = &v1.VolumeSource{PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: "adapters"}}
 	hostPathVolume = &v1.VolumeSource{HostPath: &v1.HostPathVolumeSource{Path: "/adapters"}}
-	prefixOn       = map[string]string{AnnotationEnableAdapterNamePrefix: "true"}
 )
 
 func wsAdapter(name string, vs *v1.VolumeSource) AdapterSpec {
@@ -92,21 +91,6 @@ func TestWorkspaceAdapterRules(t *testing.T) {
 	ctx := adapterTestCtx(t)
 	update := func(old *Workspace) context.Context { return apis.WithinUpdate(ctx, old) }
 
-	t.Run("prefix annotation invalid value rejected", func(t *testing.T) {
-		ws := prefixWorkspace("test-validation", map[string]string{AnnotationEnableAdapterNamePrefix: "yes"})
-		assertContains(t, ws.Validate(ctx), `invalid value "yes"`, true)
-	})
-	t.Run("prefix annotation with transformers runtime rejected", func(t *testing.T) {
-		ws := prefixWorkspace("test-validation", map[string]string{
-			AnnotationEnableAdapterNamePrefix: "true",
-			AnnotationWorkspaceRuntime:        string(model.RuntimeNameHuggingfaceTransformers),
-		})
-		assertContains(t, ws.Validate(ctx), "requires the vLLM runtime", true)
-	})
-	t.Run("prefix annotation with vLLM preset accepted", func(t *testing.T) {
-		ws := prefixWorkspace("test-validation", prefixOn, wsAdapter("a", nil))
-		assertContains(t, ws.Validate(ctx), AnnotationEnableAdapterNamePrefix, false)
-	})
 	t.Run("invalid adapter name rejected on create", func(t *testing.T) {
 		ws := prefixWorkspace("test-validation", nil, wsAdapter("Bad_Name", nil))
 		assertContains(t, ws.Validate(ctx), "source.name", true)
@@ -124,13 +108,19 @@ func TestWorkspaceAdapterRules(t *testing.T) {
 		ws := prefixWorkspace("test-validation", map[string]string{"x": "y"}, wsAdapter("a", hostPathVolume))
 		assertContains(t, ws.Validate(update(old)), hostPathMsg, false)
 	})
-	t.Run("served-model-name override rejected with prefix", func(t *testing.T) {
-		ws := prefixWorkspace("test-validation", prefixOn, wsAdapter("a", nil))
+	t.Run("served-model-name override rejected with adapters", func(t *testing.T) {
+		ws := prefixWorkspace("test-validation", nil, wsAdapter("a", nil))
 		ws.Inference.Config = "override"
 		assertContains(t, ws.Validate(ctx), "must not set served-model-name", true)
 	})
-	t.Run("served-model-name override allowed without prefix", func(t *testing.T) {
-		ws := prefixWorkspace("test-validation", nil, wsAdapter("a", nil))
+	t.Run("served-model-name override allowed without adapters", func(t *testing.T) {
+		ws := prefixWorkspace("test-validation", nil)
+		ws.Inference.Config = "override"
+		assertContains(t, ws.Validate(ctx), "must not set served-model-name", false)
+	})
+	t.Run("served-model-name override allowed on the transformers runtime", func(t *testing.T) {
+		ws := prefixWorkspace("test-validation",
+			map[string]string{AnnotationWorkspaceRuntime: string(model.RuntimeNameHuggingfaceTransformers)}, wsAdapter("a", nil))
 		ws.Inference.Config = "override"
 		assertContains(t, ws.Validate(ctx), "must not set served-model-name", false)
 	})
@@ -167,25 +157,17 @@ func TestInferenceSetAdapterRules(t *testing.T) {
 		assertContains(t, err, hostPathMsg, true)
 		assertContains(t, err, "spec.template.inference.adapters[0].source.volumeSource", true)
 	})
-	t.Run("prefix annotation with transformers runtime on the InferenceSet rejected", func(t *testing.T) {
-		is := newIS(prefixOn, 1, isAdapter("a", nil))
-		is.Annotations = map[string]string{AnnotationWorkspaceRuntime: string(model.RuntimeNameHuggingfaceTransformers)}
-		err := is.Validate(ctx)
-		assertContains(t, err, "requires the vLLM runtime", true)
-		assertContains(t, err, "spec.template.metadata.annotations", true)
-	})
 
-	base := newIS(prefixOn, 1, isAdapter("a", nil), isAdapter("b", pvcVolume))
+	base := newIS(nil, 1, isAdapter("a", nil), isAdapter("b", pvcVolume))
 	tests := []struct {
 		name   string
 		is     *InferenceSet
 		reject bool
 	}{
-		{name: "adapter added", is: newIS(prefixOn, 1, isAdapter("a", nil), isAdapter("b", pvcVolume), isAdapter("c", nil)), reject: true},
-		{name: "adapter removed", is: newIS(prefixOn, 1, isAdapter("a", nil)), reject: true},
-		{name: "adapters reordered", is: newIS(prefixOn, 1, isAdapter("b", pvcVolume), isAdapter("a", nil)), reject: true},
-		{name: "annotation removed", is: newIS(nil, 1, isAdapter("a", nil), isAdapter("b", pvcVolume)), reject: true},
-		{name: "replicas changed", is: newIS(prefixOn, 4, isAdapter("a", nil), isAdapter("b", pvcVolume))},
+		{name: "adapter added", is: newIS(nil, 1, isAdapter("a", nil), isAdapter("b", pvcVolume), isAdapter("c", nil)), reject: true},
+		{name: "adapter removed", is: newIS(nil, 1, isAdapter("a", nil)), reject: true},
+		{name: "adapters reordered", is: newIS(nil, 1, isAdapter("b", pvcVolume), isAdapter("a", nil)), reject: true},
+		{name: "replicas changed", is: newIS(nil, 4, isAdapter("a", nil), isAdapter("b", pvcVolume))},
 		{
 			name: "deletion in progress",
 			is: func() *InferenceSet {

@@ -141,15 +141,12 @@ func (is *InferenceSet) validateAdapterVolumes() *apis.FieldError {
 		ViaField("spec", "template", "inference")
 }
 
-// validateAdapterImmutability rejects changes to the template adapters or the
-// adapter-name-prefix annotation, which would otherwise roll out per replica
-// and briefly serve different adapter sets behind one endpoint.
+// validateAdapterImmutability rejects changes to the template adapters, which
+// would otherwise roll out per replica and briefly serve different adapter
+// sets behind one endpoint.
 func (is *InferenceSet) validateAdapterImmutability(old *InferenceSet) *apis.FieldError {
 	return loraadapter.ValidateImmutable(
 		is.Spec.Template.Inference.Adapters, old.Spec.Template.Inference.Adapters,
-		is.Spec.Template.Annotations, old.Spec.Template.Annotations,
-		AnnotationEnableAdapterNamePrefix,
-		"spec.template.inference.adapters", "spec.template.metadata.annotations",
-		loraadapter.ImmutableMessage,
+		"spec.template.inference.adapters", loraadapter.ImmutableMessage,
 	)
 }

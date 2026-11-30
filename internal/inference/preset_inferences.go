@@ -761,7 +761,6 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 			InferencePort:        vllmPort,
 			RuntimeContextExtraArguments: pkgmodel.RuntimeContextExtraArguments{
 				AdaptersEnabled:       len(ctx.Workspace.Inference.Adapters) > 0,
-				AdapterNamePrefix:     ctx.Workspace.GetAnnotations()[v1beta1.AnnotationEnableAdapterNamePrefix] == "true",
 				AdapterNames:          adapterNames(ctx.Workspace.Inference.Adapters),
 				PerformanceMode:       v1beta1.GetPerformanceMode(ctx.Workspace),
 				StreamingModelPath:    streamingModelPath,

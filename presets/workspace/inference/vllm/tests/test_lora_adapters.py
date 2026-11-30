@@ -70,14 +70,12 @@ def _adapter(root: Path, name: str, config) -> Path:
     return path
 
 
-def _argv(adapters_dir: Path, names, *extra, served="phi4", prefix=True):
+def _argv(adapters_dir: Path, names, *extra, served="phi4"):
     argv = [
         "--enable-lora",
         f"--kaito-adapters-dir={adapters_dir}",
         f"--kaito-expected-adapters={','.join(names)}",
     ]
-    if prefix:
-        argv.append("--kaito-adapter-name-prefix")
     if served:
         argv += ["--served-model-name", served]
     return argv + list(extra)
@@ -116,28 +114,18 @@ def test_prefix_uses_first_served_model_name(parse, tmp_path):
     assert list(_configure(args)) == ["a/sql"]
 
 
-def test_without_prefix_keeps_bare_discovery_and_defaults(parse, tmp_path):
+def test_without_expected_adapters_keeps_bare_discovery_and_defaults(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 300})
-    _adapter(tmp_path, "undeclared", {"r": 8})
-
-    args = parse(_argv(tmp_path, ["sql"], prefix=False))
-    modules = _configure(args)
-
-    assert set(modules) == {"sql", "undeclared"}
-    assert (args.max_loras, args.max_lora_rank) == (1, 16)
-
-
-def test_prefix_without_expected_adapters_is_a_no_op(parse, tmp_path):
-    _adapter(tmp_path, "sql", {"r": 8})
+    _adapter(tmp_path, "other", {"r": 8})
 
     args = parse(_argv(tmp_path, []))
     modules = _configure(args)
 
-    assert set(modules) == {"sql"}
+    assert set(modules) == {"sql", "other"}
     assert (args.max_loras, args.max_lora_rank) == (1, 16)
 
 
-def test_parser_defaults_are_restored_after_prefix_parse(parse, tmp_path):
+def test_parser_defaults_are_restored_after_adapter_parse(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
     parse(_argv(tmp_path, ["sql"]))
 
@@ -159,7 +147,7 @@ def test_parser_defaults_are_restored_after_prefix_parse(parse, tmp_path):
         ([512], 512),
     ],
 )
-def test_prefix_rounds_max_effective_rank_up(parse, tmp_path, ranks, expected):
+def test_rounds_max_effective_rank_up(parse, tmp_path, ranks, expected):
     names = [f"a{i}" for i in range(len(ranks))]
     for name, rank in zip(names, ranks):
         _adapter(tmp_path, name, {"r": rank})
@@ -307,7 +295,7 @@ def test_adapter_name_cannot_escape_adapters_dir(parse, tmp_path):
     _expect_failure(parse(_argv(adapters, ["../outside"])), "invalid adapter name")
 
 
-def test_extra_dirs_are_ignored_with_prefix(parse, tmp_path):
+def test_extra_dirs_are_ignored(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
     _adapter(tmp_path, "other", {"r": 256})
 
@@ -318,7 +306,7 @@ def test_extra_dirs_are_ignored_with_prefix(parse, tmp_path):
 
 
 @pytest.mark.parametrize("source", ["cli", "config"])
-def test_user_lora_modules_with_prefix_fails(parse, tmp_path, source):
+def test_user_lora_modules_with_expected_adapters_fails(parse, tmp_path, source):
     adapters = tmp_path / "adapters"
     _adapter(adapters, "sql", {"r": 8})
     if source == "cli":
@@ -329,17 +317,17 @@ def test_user_lora_modules_with_prefix_fails(parse, tmp_path, source):
     _expect_failure(parse(_argv(adapters, ["sql"], *extra)), "lora-modules")
 
 
-def test_user_lora_modules_without_prefix_is_kept(parse, tmp_path):
+def test_user_lora_modules_without_expected_adapters_is_kept(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
 
-    args = parse(_argv(tmp_path, ["sql"], "--lora-modules", "x=/tmp/x", prefix=False))
+    args = parse(_argv(tmp_path, [], "--lora-modules", "x=/tmp/x"))
     inference_api.configure_lora_adapters(args)
 
     assert args.lora_modules == ["x=/tmp/x"]
 
 
 @pytest.mark.parametrize("key", ["served-model-name", "served_model_name"])
-def test_config_served_model_name_with_prefix_fails(parse, tmp_path, key):
+def test_config_served_model_name_with_expected_adapters_fails(parse, tmp_path, key):
     adapters = tmp_path / "adapters"
     _adapter(adapters, "sql", {"r": 8})
 
@@ -348,7 +336,7 @@ def test_config_served_model_name_with_prefix_fails(parse, tmp_path, key):
     _expect_failure(args, "served-model-name")
 
 
-def test_missing_served_model_name_with_prefix_fails(parse, tmp_path):
+def test_missing_served_model_name_fails(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
 
     _expect_failure(parse(_argv(tmp_path, ["sql"], served=None)), "served-model-name")

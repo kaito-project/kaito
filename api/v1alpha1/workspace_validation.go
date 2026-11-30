@@ -64,7 +64,6 @@ func (w *Workspace) Validate(ctx context.Context) (errs *apis.FieldError) {
 		errs = errs.Also(kaitov1beta1.ValidateWorkspaceNameLength(w.Name))
 		errs = errs.Also(w.validateCreate().ViaField("spec"))
 		errs = errs.Also(w.validateSpeculativeDecoding())
-		errs = errs.Also(w.validateAdapterNamePrefix())
 		if w.Inference != nil {
 			// Check if the bypass resource checks annotation is set
 			bypassResourceChecks := false
@@ -101,7 +100,6 @@ func (w *Workspace) Validate(ctx context.Context) (errs *apis.FieldError) {
 		}
 		errs = errs.Also(w.validateSpeculativeDecoding())
 		errs = errs.Also(
-			w.validateAdapterNamePrefix(),
 			w.validateAdapterVolumes(old),
 			w.validateChildAdapterImmutability(old),
 			w.validateAdapterNamePrefixConfig(ctx, old),

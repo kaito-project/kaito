@@ -120,16 +120,10 @@ class KAITOArgumentParser(argparse.ArgumentParser):
             help="Disable the loopback endpoint used to abort startup benchmark requests.",
         )
         self.add_argument(
-            "--kaito-adapter-name-prefix",
-            action="store_true",
-            default=False,
-            help="Register LoRA adapters as '<served-model-name>/<adapter>' and fail startup if a declared adapter is unusable.",
-        )
-        self.add_argument(
             "--kaito-expected-adapters",
             type=str,
             default="",
-            help="Comma-separated adapter names declared on the workspace; used with --kaito-adapter-name-prefix.",
+            help="Comma-separated adapter names declared on the workspace. Each is registered as '<served-model-name>/<adapter>', and startup fails if one is unusable.",
         )
         model_asset_prefetch.register_args(self)
 
@@ -179,7 +173,7 @@ class KAITOArgumentParser(argparse.ArgumentParser):
                 runtime_args.append(f"--{key}")
                 runtime_args.append(str(value))
 
-        if _adapter_name_prefix_enabled(kaito_args):
+        if _expected_adapters(kaito_args):
             # None marks LoRA sizing the user did not set, so it can be derived
             # from the adapters without overriding explicit CLI or config values.
             saved = {
@@ -470,12 +464,6 @@ def _expected_adapters(args: argparse.Namespace) -> list[str]:
     return [name.strip() for name in raw.split(",") if name.strip()]
 
 
-def _adapter_name_prefix_enabled(args: argparse.Namespace) -> bool:
-    return bool(getattr(args, "kaito_adapter_name_prefix", False)) and bool(
-        _expected_adapters(args)
-    )
-
-
 def _accepted_lora_ranks() -> tuple[int, ...]:
     ranks = tuple(sorted(r for r in get_args(MaxLoRARanks) if isinstance(r, int)))
     if not ranks:
@@ -533,38 +521,38 @@ def _read_adapter_rank(adapters_dir: str, name: str) -> int:
 
 
 def configure_lora_adapters(args: argparse.Namespace) -> None:
-    """Set args.lora_modules and, with the adapter name prefix, LoRA sizing.
+    """Set args.lora_modules and, for declared adapters, LoRA sizing.
 
-    Without the prefix, adapters are discovered from the adapter directory as
-    before. With it, only the declared adapters are registered, as
+    Declared adapters (--kaito-expected-adapters) are registered as
     '<served-model-name>/<adapter>', and any unusable one raises
-    LoRAAdapterError so the pod never becomes Ready.
+    LoRAAdapterError so the pod never becomes Ready. Without declared adapters,
+    adapters are discovered from the adapter directory under their bare names.
     """
-    if not _adapter_name_prefix_enabled(args):
+    expected = _expected_adapters(args)
+    if not expected:
         if args.lora_modules is None:
             args.lora_modules = load_lora_adapters(args.kaito_adapters_dir)
         return
 
     if args.lora_modules is not None:
         raise LoRAAdapterError(
-            "lora-modules must not be set when adapter name prefixing is enabled; "
-            "KAITO registers the declared adapters"
+            "lora-modules must not be set when the workspace declares adapters; "
+            "KAITO registers them"
         )
     if "served-model-name" in getattr(args, "kaito_config_vllm_keys", set()):
         raise LoRAAdapterError(
-            "served-model-name must not be set in the inference config when adapter "
-            "name prefixing is enabled"
+            "served-model-name must not be set in the inference config when the "
+            "workspace declares adapters; adapter IDs are prefixed with it"
         )
     served = args.served_model_name
     if isinstance(served, str):
         served = [served]
     if not served or not served[0]:
         raise LoRAAdapterError(
-            "served-model-name is required when adapter name prefixing is enabled"
+            "served-model-name is required when the workspace declares adapters"
         )
     base_name = served[0]
 
-    expected = _expected_adapters(args)
     adapters_dir = args.kaito_adapters_dir
     ranks = {name: _read_adapter_rank(adapters_dir, name) for name in expected}
 

@@ -41,3 +41,9 @@ def test_training_arguments_dict_fields_are_passed_through(
     args = parse_section("TrainingArguments", config)
 
     assert getattr(args, field) == value
+
+
+def test_empty_dict_field_keeps_its_default():
+    args = parse_section("LoraConfig", {"loftq_config": {}})
+
+    assert args.loftq_config == {}

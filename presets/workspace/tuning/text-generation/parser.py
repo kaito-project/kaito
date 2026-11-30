@@ -46,7 +46,9 @@ def flatten_config_to_cli_args(config, prefix=""):
     for key, value in config.items():
         if isinstance(value, dict):
             # Dict fields (e.g. gradient_checkpointing_kwargs) are parsed from a JSON string.
-            cli_args.extend([f"--{prefix}{key}", json.dumps(value)])
+            # An empty dict is left out so the field keeps its default.
+            if value:
+                cli_args.extend([f"--{prefix}{key}", json.dumps(value)])
         elif isinstance(value, list):
             cli_arg = f"--{prefix}{key}"
             cli_args.append(cli_arg)

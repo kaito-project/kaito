@@ -65,6 +65,14 @@ The aggregate results file contains one entry per target:
 - `skipped`: the target was excluded by policy, lacked an instance mapping, or the global run budget expired.
 - `actualNodes`: estimator result observed in Workspace status.
 - `correctness`: GSM8K comparison summary.
+- `retries`: transient-failure retries used before the recorded attempt.
+- `timings`: time-to-ready phases of the recorded attempt, in seconds, from Kubernetes timestamps. A phase that was not reached is omitted, and multi-node Workspaces report the slowest pod.
+  - `nodeProvisionSeconds`: Workspace creation to `ResourceReady=True`.
+  - `imagePullSeconds`: pod scheduled to inference container started. Omitted when a container restarted.
+  - `modelStartupSeconds`: container started to `InferenceReady=True`. This covers weight download, model load, and the benchmark startup probe.
+  - `readyTotalSeconds`: Workspace creation to `InferenceReady=True`.
+
+In GitHub Actions, the runner also appends one table per GPU pool to the job summary, with a row per target as it finishes: status, the phases above, peak TPM, GSM8K accuracy with its delta from the baseline, and total duration.
 
 ### GSM8K
 

@@ -27,6 +27,10 @@ import (
 	"knative.dev/pkg/apis"
 )
 
+// adaptersImmutableMessage is reported when an InferenceSet update changes
+// its adapters.
+const adaptersImmutableMessage = "adapters are immutable; delete and recreate the InferenceSet"
+
 func (is *InferenceSet) SupportedVerbs() []admissionregistrationv1.OperationType {
 	return []admissionregistrationv1.OperationType{
 		admissionregistrationv1.Create,

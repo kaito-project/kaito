@@ -207,13 +207,13 @@ def test_user_max_lora_rank_below_adapter_rank_fails(parse, tmp_path):
 
     args = parse(_argv(tmp_path, ["sql"], "--max-lora-rank", "16"))
 
-    _expect_failure(args, "'sql'", "rank 64 exceeds max-lora-rank 16")
+    _expect_failure(args, '"sql"', "rank 64 exceeds max-lora-rank 16")
 
 
 def test_rank_above_512_fails(parse, tmp_path):
     _adapter(tmp_path, "big", {"r": 513})
 
-    _expect_failure(parse(_argv(tmp_path, ["big"])), "'big'", "513")
+    _expect_failure(parse(_argv(tmp_path, ["big"])), '"big"', "513")
 
 
 @pytest.mark.parametrize(
@@ -233,7 +233,7 @@ def test_rank_above_512_fails(parse, tmp_path):
 def test_invalid_adapter_config_fails(parse, tmp_path, config):
     _adapter(tmp_path, "sql", config)
 
-    _expect_failure(parse(_argv(tmp_path, ["sql"])), "'sql'")
+    _expect_failure(parse(_argv(tmp_path, ["sql"])), '"sql"')
 
 
 def test_missing_required_peft_field_fails(parse, tmp_path):
@@ -241,7 +241,7 @@ def test_missing_required_peft_field_fails(parse, tmp_path):
     path.mkdir()
     (path / "adapter_config.json").write_text(json.dumps({"r": 8, "lora_alpha": 16}))
 
-    _expect_failure(parse(_argv(tmp_path, ["sql"])), "'sql'", "target_modules")
+    _expect_failure(parse(_argv(tmp_path, ["sql"])), '"sql"', "target_modules")
 
 
 def test_unreadable_vllm_rank_list_fails(parse, tmp_path, monkeypatch):
@@ -266,25 +266,25 @@ def test_missing_adapter_config_fails(parse, tmp_path):
     (tmp_path / "sql" / "adapter_model.safetensors").write_bytes(b"x")
 
     _expect_failure(
-        parse(_argv(tmp_path, ["sql"])), "'sql'", "adapter_config.json is missing"
+        parse(_argv(tmp_path, ["sql"])), '"sql"', "adapter_config.json is missing"
     )
 
 
 def test_empty_adapter_dir_fails(parse, tmp_path):
     (tmp_path / "sql").mkdir()
 
-    _expect_failure(parse(_argv(tmp_path, ["sql"])), "'sql'", "is empty")
+    _expect_failure(parse(_argv(tmp_path, ["sql"])), '"sql"', "is empty")
 
 
 def test_missing_declared_adapter_fails_even_with_extra_dir(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
     _adapter(tmp_path, "other", {"r": 8})
 
-    _expect_failure(parse(_argv(tmp_path, ["sql", "chat"])), "'chat'", "missing")
+    _expect_failure(parse(_argv(tmp_path, ["sql", "chat"])), '"chat"', "missing")
 
 
 def test_missing_adapters_dir_fails(parse, tmp_path):
-    _expect_failure(parse(_argv(tmp_path / "absent", ["sql"])), "'sql'", "missing")
+    _expect_failure(parse(_argv(tmp_path / "absent", ["sql"])), '"sql"', "missing")
 
 
 def test_adapter_name_cannot_escape_adapters_dir(parse, tmp_path):
@@ -340,3 +340,110 @@ def test_missing_served_model_name_fails(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
 
     _expect_failure(parse(_argv(tmp_path, ["sql"], served=None)), "served-model-name")
+
+
+@pytest.fixture
+def termination_log(monkeypatch, tmp_path):
+    path = tmp_path / "termination-log"
+    monkeypatch.setattr(inference_api, "TERMINATION_LOG_PATH", str(path))
+    return path
+
+
+def _make_without_adapter_dir(adapters: Path) -> None:
+    adapters.mkdir()
+
+
+def _make_empty(adapters: Path) -> None:
+    (adapters / "sql").mkdir(parents=True)
+
+
+def _make_without_config(adapters: Path) -> None:
+    (adapters / "sql").mkdir(parents=True)
+    (adapters / "sql" / "adapter_model.safetensors").write_bytes(b"x")
+
+
+@pytest.mark.parametrize(
+    ("make", "extra", "cause"),
+    [
+        (_make_without_adapter_dir, [], "is missing"),
+        (_make_empty, [], "is empty"),
+        (_make_without_config, [], "adapter_config.json is missing"),
+        (lambda d: _adapter(d, "sql", "not json"), [], "cannot parse"),
+        (lambda d: _adapter(d, "sql", {"r": 0}), [], "invalid adapter_config.json"),
+        (lambda d: _adapter(d, "sql", {"r": 1024}), [], "maximum supported LoRA rank"),
+        (
+            lambda d: _adapter(d, "sql", {"r": 64}),
+            ["--max-lora-rank", "16"],
+            "rank 64 exceeds max-lora-rank 16",
+        ),
+    ],
+)
+def test_adapter_failure_writes_termination_message(
+    parse, tmp_path, termination_log, make, extra, cause
+):
+    adapters = tmp_path / "adapters"
+    make(adapters)
+    args = parse(_argv(adapters, ["sql"], *extra))
+
+    with pytest.raises(SystemExit) as exc:
+        inference_api.configure_lora_adapters_or_exit(args)
+
+    assert exc.value.code == 1
+    message = termination_log.read_text(encoding="utf-8")
+    assert message.startswith('LoRAAdapterInvalid: adapter "sql": ')
+    assert cause in message
+    assert "\n" not in message
+
+
+def test_termination_message_is_one_line_within_4kib(
+    parse, tmp_path, termination_log, monkeypatch
+):
+    def fail(args):
+        raise inference_api.LoRAAdapterError(
+            "first\nsecond " + "é" * 4096, adapter="sql"
+        )
+
+    monkeypatch.setattr(inference_api, "configure_lora_adapters", fail)
+
+    with pytest.raises(SystemExit):
+        inference_api.configure_lora_adapters_or_exit(parse(_argv(tmp_path, ["sql"])))
+
+    message = termination_log.read_text(encoding="utf-8")
+    assert message.startswith('LoRAAdapterInvalid: adapter "sql": first second ')
+    assert len(message.encode("utf-8")) <= 4096
+
+
+def test_non_adapter_failure_writes_no_termination_message(
+    parse, tmp_path, termination_log
+):
+    _adapter(tmp_path, "sql", {"r": 8})
+
+    with pytest.raises(SystemExit) as exc:
+        inference_api.configure_lora_adapters_or_exit(
+            parse(_argv(tmp_path, ["sql"], served=None))
+        )
+
+    assert exc.value.code == 1
+    assert not termination_log.exists()
+
+
+def test_unwritable_termination_log_still_exits(parse, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        inference_api, "TERMINATION_LOG_PATH", str(tmp_path / "absent" / "log")
+    )
+    adapters = tmp_path / "adapters"
+    _make_empty(adapters)
+
+    with pytest.raises(SystemExit) as exc:
+        inference_api.configure_lora_adapters_or_exit(parse(_argv(adapters, ["sql"])))
+
+    assert exc.value.code == 1
+
+
+def test_valid_adapters_write_no_termination_message(parse, tmp_path, termination_log):
+    adapters = tmp_path / "adapters"
+    _adapter(adapters, "sql", {"r": 8})
+
+    inference_api.configure_lora_adapters_or_exit(parse(_argv(adapters, ["sql"])))
+
+    assert not termination_log.exists()

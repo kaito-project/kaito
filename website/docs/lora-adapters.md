@@ -286,7 +286,7 @@ spec:
 When at least one adapter is declared:
 
 - **LoRA capacity is sized automatically.** `max-loras` defaults to the number of adapters, and `max-lora-rank` defaults to the largest adapter rank (`r` or any `rank_pattern` value in `adapter_config.json`), rounded up to a value vLLM accepts (1, 8, 16, 32, 64, 128, 256, 320, or 512 in vLLM 0.32.0). Values you set in the inference `config` ConfigMap take precedence.
-- **Startup fails on a bad adapter.** The pod exits before serving, and never becomes Ready, when a declared adapter directory is missing or empty, its `adapter_config.json` is missing or invalid, or its rank is above vLLM's largest accepted rank or above an explicit `max-lora-rank`. Undeclared adapter directories are ignored.
+- **Startup fails on a bad adapter.** The pod exits before serving, and never becomes Ready, when a declared adapter directory is missing or empty, its `adapter_config.json` is missing or invalid, or its rank is above vLLM's largest accepted rank or above an explicit `max-lora-rank`. The Workspace `InferenceReady` condition, and the InferenceSet `InferenceSetReady` condition, then report the reason `LoRAAdapterInvalid` with a message such as `container "<workspace>" has an invalid LoRA adapter: adapter "sql": directory /mnt/adapter/sql is empty`. Fix the adapter data, or the adapter list (on an InferenceSet, by recreating it, since its adapters are immutable). Undeclared adapter directories are ignored.
 - **Do not set `served-model-name` or `lora-modules` in the inference config.** Both are rejected: KAITO derives the adapter IDs from the served model name and registers the declared adapters itself.
 
 The Transformers runtime merges adapters into the base model, so it serves no separate adapter IDs.

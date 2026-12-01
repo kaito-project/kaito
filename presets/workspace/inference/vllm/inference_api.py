@@ -456,7 +456,48 @@ _LORA_SIZING_ARGS = ("max_loras", "max_lora_rank")
 
 
 class LoRAAdapterError(Exception):
-    """A declared LoRA adapter cannot be served."""
+    """The LoRA adapter setup cannot be served.
+
+    adapter names the declared adapter at fault, if any; only those failures
+    write a termination message.
+    """
+
+    def __init__(self, message: str, adapter: str | None = None):
+        if adapter is not None:
+            message = f"adapter {json.dumps(adapter)}: {message}"
+        super().__init__(message)
+        self.adapter = adapter
+
+
+# The controller maps a termination message starting with "<reason>:" to this
+# Workspace InferenceReady reason. Consumers key on it, so it must not change.
+LORA_ADAPTER_INVALID_REASON = "LoRAAdapterInvalid"
+TERMINATION_LOG_PATH = "/dev/termination-log"
+# Kubernetes keeps at most 4096 bytes of a termination message.
+_TERMINATION_MESSAGE_MAX_BYTES = 4096
+
+
+def configure_lora_adapters_or_exit(args: argparse.Namespace) -> None:
+    """Run configure_lora_adapters, exiting with status 1 on error.
+
+    An unusable declared adapter also writes a termination message, so the
+    controller reports it as LoRAAdapterInvalid.
+    """
+    try:
+        configure_lora_adapters(args)
+    except LoRAAdapterError as exc:
+        logger.error("LoRA adapter preflight failed: %s", exc)
+        if exc.adapter is not None:
+            message = " ".join(f"{LORA_ADAPTER_INVALID_REASON}: {exc}".splitlines())
+            message = message.encode("utf-8")[:_TERMINATION_MESSAGE_MAX_BYTES].decode(
+                "utf-8", errors="ignore"
+            )
+            try:
+                with open(TERMINATION_LOG_PATH, "w", encoding="utf-8") as f:
+                    f.write(message)
+            except OSError as write_exc:
+                logger.warning("Cannot write %s: %s", TERMINATION_LOG_PATH, write_exc)
+        sys.exit(1)
 
 
 def _expected_adapters(args: argparse.Namespace) -> list[str]:
@@ -480,7 +521,7 @@ def _effective_rank(name: str, config: dict) -> int:
         helper = PEFTHelper.from_dict(config)
     except (TypeError, ValueError, AttributeError) as exc:
         raise LoRAAdapterError(
-            f"adapter {name!r}: invalid adapter_config.json: {exc}"
+            f"invalid adapter_config.json: {exc}", adapter=name
         ) from None
     return max([helper.r, *helper.rank_pattern.values()])
 
@@ -491,31 +532,32 @@ def _round_lora_rank(name: str, rank: int) -> int:
         if rank <= accepted:
             return accepted
     raise LoRAAdapterError(
-        f"adapter {name!r}: rank {rank} exceeds the maximum supported LoRA rank {accepted_ranks[-1]}"
+        f"rank {rank} exceeds the maximum supported LoRA rank {accepted_ranks[-1]}",
+        adapter=name,
     )
 
 
 def _read_adapter_rank(adapters_dir: str, name: str) -> int:
     if name in (".", "..") or os.path.basename(name) != name:
-        raise LoRAAdapterError(f"adapter {name!r}: invalid adapter name")
+        raise LoRAAdapterError("invalid adapter name", adapter=name)
     adapter_path = os.path.join(adapters_dir, name)
     if not os.path.isdir(adapter_path):
-        raise LoRAAdapterError(f"adapter {name!r}: directory {adapter_path} is missing")
+        raise LoRAAdapterError(f"directory {adapter_path} is missing", adapter=name)
     if not os.listdir(adapter_path):
-        raise LoRAAdapterError(f"adapter {name!r}: directory {adapter_path} is empty")
+        raise LoRAAdapterError(f"directory {adapter_path} is empty", adapter=name)
     config_path = os.path.join(adapter_path, "adapter_config.json")
     try:
         with open(config_path, encoding="utf-8") as f:
             config = json.load(f)
     except FileNotFoundError:
-        raise LoRAAdapterError(f"adapter {name!r}: {config_path} is missing") from None
+        raise LoRAAdapterError(f"{config_path} is missing", adapter=name) from None
     except (OSError, ValueError) as exc:
         raise LoRAAdapterError(
-            f"adapter {name!r}: cannot parse {config_path}: {exc}"
+            f"cannot parse {config_path}: {exc}", adapter=name
         ) from None
     if not isinstance(config, dict):
         raise LoRAAdapterError(
-            f"adapter {name!r}: {config_path} must contain a JSON object"
+            f"{config_path} must contain a JSON object", adapter=name
         )
     return _effective_rank(name, config)
 
@@ -572,7 +614,8 @@ def configure_lora_adapters(args: argparse.Namespace) -> None:
         args.max_lora_rank = _round_lora_rank(max_name, max_rank)
     elif max_rank > args.max_lora_rank:
         raise LoRAAdapterError(
-            f"adapter {max_name!r}: rank {max_rank} exceeds max-lora-rank {args.max_lora_rank}"
+            f"rank {max_rank} exceeds max-lora-rank {args.max_lora_rank}",
+            adapter=max_name,
         )
 
     args.lora_modules = [
@@ -697,11 +740,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # set LoRA adapters
-    try:
-        configure_lora_adapters(args)
-    except LoRAAdapterError as exc:
-        logger.error("LoRA adapter preflight failed: %s", exc)
-        sys.exit(1)
+    configure_lora_adapters_or_exit(args)
 
     configure_kv_transfer_and_lmcache(args)
 

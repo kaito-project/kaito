@@ -28,8 +28,8 @@ def mock_getGPUs():
         name = "GeForce GTX 950"
         load = 0.25  # 25%
         temperature = 55  # 55 C
-        memoryUsed = 1 * (1024**3)  # 1 GB
-        memoryTotal = 2 * (1024**3)  # 2 GB
+        memoryUsed = 16384  # 16 GB in MiB, as GPUtil reports
+        memoryTotal = 81920  # 80 GB in MiB
 
     return [MockGPU()]
 
@@ -71,8 +71,8 @@ def test_metrics_endpoint_with_gpu(set_env_vars):
         assert data["gpu_info"][0]["name"] == "GeForce GTX 950"
         assert data["gpu_info"][0]["load"] == "25.00%"
         assert data["gpu_info"][0]["temperature"] == "55 C"
-        assert data["gpu_info"][0]["memory"]["used"] == "1.00 GB"
-        assert data["gpu_info"][0]["memory"]["total"] == "2.00 GB"
+        assert data["gpu_info"][0]["memory"]["used"] == "16.00 GB"
+        assert data["gpu_info"][0]["memory"]["total"] == "80.00 GB"
         assert data["cpu_info"] is None
 
 

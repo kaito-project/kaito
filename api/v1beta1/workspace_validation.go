@@ -1097,7 +1097,7 @@ func (i *InferenceSpec) validateCreate(ctx context.Context, runtime model.Runtim
 		errs = errs.Also(apis.ErrGeneric(fmt.Sprintf("Number of Adapters exceeds the maximum limit, maximum of %s allowed", strconv.Itoa(MaxAdaptersNumber))))
 	}
 
-	errs = errs.Also(ValidateAdapters(i.Adapters))
+	errs = errs.Also(validateAdapters(i.Adapters))
 
 	return errs
 }

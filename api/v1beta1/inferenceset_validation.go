@@ -20,12 +20,11 @@ import (
 
 	"github.com/robfig/cron/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	"knative.dev/pkg/apis"
-
-	"github.com/kaito-project/kaito/api/internal/loraadapter"
 )
 
 func (is *InferenceSet) SupportedVerbs() []admissionregistrationv1.OperationType {
@@ -137,7 +136,7 @@ func validateInferenceSetMaintenanceWindow(autoUpgrade *AutoUpgradePolicy) (errs
 // validateAdapterVolumes enforces the adapter volume allowlist. It runs only on
 // create because adapters are immutable afterwards.
 func (is *InferenceSet) validateAdapterVolumes() *apis.FieldError {
-	return loraadapter.ValidateVolumes(adapterVolumeSources(is.Spec.Template.Inference.Adapters), nil).
+	return validateAdapterVolumeSources(is.Spec.Template.Inference.Adapters, nil).
 		ViaField("spec", "template", "inference")
 }
 
@@ -145,8 +144,8 @@ func (is *InferenceSet) validateAdapterVolumes() *apis.FieldError {
 // would otherwise roll out per replica and briefly serve different adapter
 // sets behind one endpoint.
 func (is *InferenceSet) validateAdapterImmutability(old *InferenceSet) *apis.FieldError {
-	return loraadapter.ValidateImmutable(
-		is.Spec.Template.Inference.Adapters, old.Spec.Template.Inference.Adapters,
-		"spec.template.inference.adapters", loraadapter.ImmutableMessage,
-	)
+	if apiequality.Semantic.DeepEqual(is.Spec.Template.Inference.Adapters, old.Spec.Template.Inference.Adapters) {
+		return nil
+	}
+	return apis.ErrGeneric(adaptersImmutableMessage, "spec.template.inference.adapters")
 }

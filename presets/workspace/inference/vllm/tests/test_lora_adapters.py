@@ -53,7 +53,11 @@ def parse(monkeypatch):
     )
     monkeypatch.setattr(inference_api, "LoRAModulePath", _LoRAModulePath)
 
-    def _parse(argv):
+    def _parse(argv, adapters=()):
+        if adapters:
+            monkeypatch.setenv(inference_api.EXPECTED_ADAPTERS_ENV, ",".join(adapters))
+        else:
+            monkeypatch.delenv(inference_api.EXPECTED_ADAPTERS_ENV, raising=False)
         return inference_api.KAITOArgumentParser().parse_args(argv)
 
     return _parse
@@ -70,12 +74,8 @@ def _adapter(root: Path, name: str, config) -> Path:
     return path
 
 
-def _argv(adapters_dir: Path, names, *extra, served="phi4"):
-    argv = [
-        "--enable-lora",
-        f"--kaito-adapters-dir={adapters_dir}",
-        f"--kaito-expected-adapters={','.join(names)}",
-    ]
+def _argv(adapters_dir: Path, *extra, served="phi4"):
+    argv = ["--enable-lora", f"--kaito-adapters-dir={adapters_dir}"]
     if served:
         argv += ["--served-model-name", served]
     return argv + list(extra)
@@ -96,7 +96,7 @@ def test_prefix_registers_declared_adapters(parse, tmp_path):
     a = _adapter(tmp_path, "sql", {"r": 8})
     b = _adapter(tmp_path, "chat", {"r": 64})
 
-    args = parse(_argv(tmp_path, ["sql", "chat"]))
+    args = parse(_argv(tmp_path), adapters=["sql", "chat"])
     modules = _configure(args)
 
     assert modules == {"phi4/sql": str(a), "phi4/chat": str(b)}
@@ -108,7 +108,8 @@ def test_prefix_uses_first_served_model_name(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
 
     args = parse(
-        _argv(tmp_path, ["sql"], served=None) + ["--served-model-name", "a", "b"]
+        _argv(tmp_path, served=None) + ["--served-model-name", "a", "b"],
+        adapters=["sql"],
     )
 
     assert list(_configure(args)) == ["a/sql"]
@@ -118,7 +119,7 @@ def test_without_expected_adapters_keeps_bare_discovery_and_defaults(parse, tmp_
     _adapter(tmp_path, "sql", {"r": 300})
     _adapter(tmp_path, "other", {"r": 8})
 
-    args = parse(_argv(tmp_path, []))
+    args = parse(_argv(tmp_path))
     modules = _configure(args)
 
     assert set(modules) == {"sql", "other"}
@@ -127,7 +128,7 @@ def test_without_expected_adapters_keeps_bare_discovery_and_defaults(parse, tmp_
 
 def test_parser_defaults_are_restored_after_adapter_parse(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
-    parse(_argv(tmp_path, ["sql"]))
+    parse(_argv(tmp_path), adapters=["sql"])
 
     args = parse([])
 
@@ -152,7 +153,7 @@ def test_rounds_max_effective_rank_up(parse, tmp_path, ranks, expected):
     for name, rank in zip(names, ranks):
         _adapter(tmp_path, name, {"r": rank})
 
-    args = parse(_argv(tmp_path, names))
+    args = parse(_argv(tmp_path), adapters=names)
     _configure(args)
 
     assert args.max_lora_rank == expected
@@ -162,7 +163,7 @@ def test_rounds_max_effective_rank_up(parse, tmp_path, ranks, expected):
 def test_rank_pattern_raises_effective_rank(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8, "rank_pattern": {"q_proj": 100}})
 
-    args = parse(_argv(tmp_path, ["sql"]))
+    args = parse(_argv(tmp_path), adapters=["sql"])
     _configure(args)
 
     assert args.max_lora_rank == 128
@@ -178,7 +179,7 @@ def test_user_lora_sizing_wins(parse, tmp_path, source):
     else:
         extra = [_config_file(tmp_path, "  max-loras: 1\n  max_lora_rank: 32\n")]
 
-    args = parse(_argv(adapters, ["sql", "chat"], *extra))
+    args = parse(_argv(adapters, *extra), adapters=["sql", "chat"])
     _configure(args)
 
     assert (args.max_loras, args.max_lora_rank) == (1, 32)
@@ -189,7 +190,7 @@ def test_user_value_equal_to_vllm_default_is_kept(parse, tmp_path, value):
     _adapter(tmp_path, "sql", {"r": 8})
     _adapter(tmp_path, "chat", {"r": 8})
 
-    args = parse(_argv(tmp_path, ["sql", "chat"], "--max-loras", value))
+    args = parse(_argv(tmp_path, "--max-loras", value), adapters=["sql", "chat"])
     _configure(args)
 
     assert args.max_loras == int(value)
@@ -205,7 +206,7 @@ def _expect_failure(args, *fragments):
 def test_user_max_lora_rank_below_adapter_rank_fails(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 64})
 
-    args = parse(_argv(tmp_path, ["sql"], "--max-lora-rank", "16"))
+    args = parse(_argv(tmp_path, "--max-lora-rank", "16"), adapters=["sql"])
 
     _expect_failure(args, '"sql"', "rank 64 exceeds max-lora-rank 16")
 
@@ -213,7 +214,7 @@ def test_user_max_lora_rank_below_adapter_rank_fails(parse, tmp_path):
 def test_rank_above_512_fails(parse, tmp_path):
     _adapter(tmp_path, "big", {"r": 513})
 
-    _expect_failure(parse(_argv(tmp_path, ["big"])), '"big"', "513")
+    _expect_failure(parse(_argv(tmp_path), adapters=["big"]), '"big"', "513")
 
 
 @pytest.mark.parametrize(
@@ -233,7 +234,7 @@ def test_rank_above_512_fails(parse, tmp_path):
 def test_invalid_adapter_config_fails(parse, tmp_path, config):
     _adapter(tmp_path, "sql", config)
 
-    _expect_failure(parse(_argv(tmp_path, ["sql"])), '"sql"')
+    _expect_failure(parse(_argv(tmp_path), adapters=["sql"]), '"sql"')
 
 
 def test_missing_required_peft_field_fails(parse, tmp_path):
@@ -241,21 +242,23 @@ def test_missing_required_peft_field_fails(parse, tmp_path):
     path.mkdir()
     (path / "adapter_config.json").write_text(json.dumps({"r": 8, "lora_alpha": 16}))
 
-    _expect_failure(parse(_argv(tmp_path, ["sql"])), '"sql"', "target_modules")
+    _expect_failure(parse(_argv(tmp_path), adapters=["sql"]), '"sql"', "target_modules")
 
 
 def test_unreadable_vllm_rank_list_fails(parse, tmp_path, monkeypatch):
     _adapter(tmp_path, "sql", {"r": 8})
     monkeypatch.setattr(inference_api, "MaxLoRARanks", int)
 
-    _expect_failure(parse(_argv(tmp_path, ["sql"])), "accepted max-lora-rank values")
+    _expect_failure(
+        parse(_argv(tmp_path), adapters=["sql"]), "accepted max-lora-rank values"
+    )
 
 
 def test_explicit_max_lora_rank_skips_vllm_rank_list(parse, tmp_path, monkeypatch):
     _adapter(tmp_path, "sql", {"r": 8})
     monkeypatch.setattr(inference_api, "MaxLoRARanks", int)
 
-    args = parse(_argv(tmp_path, ["sql"], "--max-lora-rank", "16"))
+    args = parse(_argv(tmp_path, "--max-lora-rank", "16"), adapters=["sql"])
     _configure(args)
 
     assert args.max_lora_rank == 16
@@ -266,25 +269,31 @@ def test_missing_adapter_config_fails(parse, tmp_path):
     (tmp_path / "sql" / "adapter_model.safetensors").write_bytes(b"x")
 
     _expect_failure(
-        parse(_argv(tmp_path, ["sql"])), '"sql"', "adapter_config.json is missing"
+        parse(_argv(tmp_path), adapters=["sql"]),
+        '"sql"',
+        "adapter_config.json is missing",
     )
 
 
 def test_empty_adapter_dir_fails(parse, tmp_path):
     (tmp_path / "sql").mkdir()
 
-    _expect_failure(parse(_argv(tmp_path, ["sql"])), '"sql"', "is empty")
+    _expect_failure(parse(_argv(tmp_path), adapters=["sql"]), '"sql"', "is empty")
 
 
 def test_missing_declared_adapter_fails_even_with_extra_dir(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
     _adapter(tmp_path, "other", {"r": 8})
 
-    _expect_failure(parse(_argv(tmp_path, ["sql", "chat"])), '"chat"', "missing")
+    _expect_failure(
+        parse(_argv(tmp_path), adapters=["sql", "chat"]), '"chat"', "missing"
+    )
 
 
 def test_missing_adapters_dir_fails(parse, tmp_path):
-    _expect_failure(parse(_argv(tmp_path / "absent", ["sql"])), '"sql"', "missing")
+    _expect_failure(
+        parse(_argv(tmp_path / "absent"), adapters=["sql"]), '"sql"', "missing"
+    )
 
 
 def test_adapter_name_cannot_escape_adapters_dir(parse, tmp_path):
@@ -292,14 +301,16 @@ def test_adapter_name_cannot_escape_adapters_dir(parse, tmp_path):
     adapters = tmp_path / "adapters"
     adapters.mkdir()
 
-    _expect_failure(parse(_argv(adapters, ["../outside"])), "invalid adapter name")
+    _expect_failure(
+        parse(_argv(adapters), adapters=["../outside"]), "invalid adapter name"
+    )
 
 
 def test_extra_dirs_are_ignored(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
     _adapter(tmp_path, "other", {"r": 256})
 
-    args = parse(_argv(tmp_path, ["sql"]))
+    args = parse(_argv(tmp_path), adapters=["sql"])
 
     assert list(_configure(args)) == ["phi4/sql"]
     assert (args.max_loras, args.max_lora_rank) == (1, 8)
@@ -314,13 +325,13 @@ def test_user_lora_modules_with_expected_adapters_fails(parse, tmp_path, source)
     else:
         extra = [_config_file(tmp_path, "  lora-modules: x=/tmp/x\n")]
 
-    _expect_failure(parse(_argv(adapters, ["sql"], *extra)), "lora-modules")
+    _expect_failure(parse(_argv(adapters, *extra), adapters=["sql"]), "lora-modules")
 
 
 def test_user_lora_modules_without_expected_adapters_is_kept(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
 
-    args = parse(_argv(tmp_path, [], "--lora-modules", "x=/tmp/x"))
+    args = parse(_argv(tmp_path, "--lora-modules", "x=/tmp/x"))
     inference_api.configure_lora_adapters(args)
 
     assert args.lora_modules == ["x=/tmp/x"]
@@ -331,7 +342,9 @@ def test_config_served_model_name_with_expected_adapters_fails(parse, tmp_path, 
     adapters = tmp_path / "adapters"
     _adapter(adapters, "sql", {"r": 8})
 
-    args = parse(_argv(adapters, ["sql"], _config_file(tmp_path, f"  {key}: other\n")))
+    args = parse(
+        _argv(adapters, _config_file(tmp_path, f"  {key}: other\n")), adapters=["sql"]
+    )
 
     _expect_failure(args, "served-model-name")
 
@@ -339,7 +352,9 @@ def test_config_served_model_name_with_expected_adapters_fails(parse, tmp_path, 
 def test_missing_served_model_name_fails(parse, tmp_path):
     _adapter(tmp_path, "sql", {"r": 8})
 
-    _expect_failure(parse(_argv(tmp_path, ["sql"], served=None)), "served-model-name")
+    _expect_failure(
+        parse(_argv(tmp_path, served=None), adapters=["sql"]), "served-model-name"
+    )
 
 
 @pytest.fixture
@@ -383,7 +398,7 @@ def test_adapter_failure_writes_termination_message(
 ):
     adapters = tmp_path / "adapters"
     make(adapters)
-    args = parse(_argv(adapters, ["sql"], *extra))
+    args = parse(_argv(adapters, *extra), adapters=["sql"])
 
     with pytest.raises(SystemExit) as exc:
         inference_api.configure_lora_adapters_or_exit(args)
@@ -406,7 +421,9 @@ def test_termination_message_is_one_line_within_4kib(
     monkeypatch.setattr(inference_api, "configure_lora_adapters", fail)
 
     with pytest.raises(SystemExit):
-        inference_api.configure_lora_adapters_or_exit(parse(_argv(tmp_path, ["sql"])))
+        inference_api.configure_lora_adapters_or_exit(
+            parse(_argv(tmp_path), adapters=["sql"])
+        )
 
     message = termination_log.read_text(encoding="utf-8")
     assert message.startswith('LoRAAdapterInvalid: adapter "sql": first second ')
@@ -420,7 +437,7 @@ def test_non_adapter_failure_writes_no_termination_message(
 
     with pytest.raises(SystemExit) as exc:
         inference_api.configure_lora_adapters_or_exit(
-            parse(_argv(tmp_path, ["sql"], served=None))
+            parse(_argv(tmp_path, served=None), adapters=["sql"])
         )
 
     assert exc.value.code == 1
@@ -435,7 +452,9 @@ def test_unwritable_termination_log_still_exits(parse, tmp_path, monkeypatch):
     _make_empty(adapters)
 
     with pytest.raises(SystemExit) as exc:
-        inference_api.configure_lora_adapters_or_exit(parse(_argv(adapters, ["sql"])))
+        inference_api.configure_lora_adapters_or_exit(
+            parse(_argv(adapters), adapters=["sql"])
+        )
 
     assert exc.value.code == 1
 
@@ -444,6 +463,8 @@ def test_valid_adapters_write_no_termination_message(parse, tmp_path, terminatio
     adapters = tmp_path / "adapters"
     _adapter(adapters, "sql", {"r": 8})
 
-    inference_api.configure_lora_adapters_or_exit(parse(_argv(adapters, ["sql"])))
+    inference_api.configure_lora_adapters_or_exit(
+        parse(_argv(adapters), adapters=["sql"])
+    )
 
     assert not termination_log.exists()

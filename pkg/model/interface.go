@@ -419,10 +419,7 @@ type RuntimeContext struct {
 type RuntimeContextExtraArguments struct {
 	AdaptersEnabled        bool
 	AdapterStrengthEnabled bool
-	// AdapterNames are the declared adapters. vLLM serves only these, each as
-	// "<served-model-name>/<adapter>".
-	AdapterNames    []string
-	PerformanceMode string // vLLM --performance-mode; defaults to "balanced"
+	PerformanceMode        string // vLLM --performance-mode; defaults to "balanced"
 
 	// When set, streaming fields override --model and --load-format.
 	// Distributed streaming (--model-loader-extra-config) is handled automatically
@@ -543,9 +540,6 @@ func (p *PresetParam) buildVLLMInferenceCommand(rc RuntimeContext) []string {
 
 	if !p.VLLM.DisallowLoRA && rc.AdaptersEnabled {
 		p.VLLM.ModelRunParams["enable-lora"] = ""
-		if len(rc.AdapterNames) > 0 {
-			p.VLLM.ModelRunParams["kaito-expected-adapters"] = strings.Join(rc.AdapterNames, ",")
-		}
 	}
 	// Model source: streaming (az://) vs download-at-runtime (HF repo).
 	if rc.StreamingModelPath != "" {

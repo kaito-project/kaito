@@ -119,12 +119,6 @@ class KAITOArgumentParser(argparse.ArgumentParser):
             default=False,
             help="Disable the loopback endpoint used to abort startup benchmark requests.",
         )
-        self.add_argument(
-            "--kaito-expected-adapters",
-            type=str,
-            default="",
-            help="Comma-separated adapter names declared on the workspace. Each is registered as '<served-model-name>/<adapter>', and startup fails if one is unusable.",
-        )
         model_asset_prefetch.register_args(self)
 
     def _reset_vllm_defaults(self):
@@ -173,7 +167,7 @@ class KAITOArgumentParser(argparse.ArgumentParser):
                 runtime_args.append(f"--{key}")
                 runtime_args.append(str(value))
 
-        if _expected_adapters(kaito_args):
+        if _expected_adapters():
             # None marks LoRA sizing the user did not set, so it can be derived
             # from the adapters without overriding explicit CLI or config values.
             saved = {
@@ -454,6 +448,9 @@ def load_lora_adapters(adapters_dir: str) -> LoRAModulePath | None:
 
 _LORA_SIZING_ARGS = ("max_loras", "max_lora_rank")
 
+# Comma-separated adapter names declared on the workspace, set by the operator.
+EXPECTED_ADAPTERS_ENV = "KAITO_EXPECTED_ADAPTERS"
+
 
 class LoRAAdapterError(Exception):
     """The LoRA adapter setup cannot be served.
@@ -500,8 +497,8 @@ def configure_lora_adapters_or_exit(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def _expected_adapters(args: argparse.Namespace) -> list[str]:
-    raw = getattr(args, "kaito_expected_adapters", "") or ""
+def _expected_adapters() -> list[str]:
+    raw = os.environ.get(EXPECTED_ADAPTERS_ENV, "")
     return [name.strip() for name in raw.split(",") if name.strip()]
 
 
@@ -565,12 +562,12 @@ def _read_adapter_rank(adapters_dir: str, name: str) -> int:
 def configure_lora_adapters(args: argparse.Namespace) -> None:
     """Set args.lora_modules and, for declared adapters, LoRA sizing.
 
-    Declared adapters (--kaito-expected-adapters) are registered as
+    Declared adapters (KAITO_EXPECTED_ADAPTERS) are registered as
     '<served-model-name>/<adapter>', and any unusable one raises
     LoRAAdapterError so the pod never becomes Ready. Without declared adapters,
     adapters are discovered from the adapter directory under their bare names.
     """
-    expected = _expected_adapters(args)
+    expected = _expected_adapters()
     if not expected:
         if args.lora_modules is None:
             args.lora_modules = load_lora_adapters(args.kaito_adapters_dir)

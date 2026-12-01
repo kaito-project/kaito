@@ -270,3 +270,74 @@ func TestInferenceSetValidateAdapterImmutability(t *testing.T) {
 		assertContains(t, err, "spec.template.inference.adapters[0].source.volumeSource", true)
 	})
 }
+
+func TestValidateAdapterVolumeSources(t *testing.T) {
+	twoTypes := &v1.VolumeSource{
+		PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: "c"},
+		NFS:                   &v1.NFSVolumeSource{Server: "s", Path: "/p"},
+	}
+	tests := []struct {
+		name    string
+		volume  *v1.VolumeSource
+		wantErr string
+	}{
+		{name: "csi", volume: &v1.VolumeSource{CSI: &v1.CSIVolumeSource{Driver: "d"}}},
+		{name: "azureFile", volume: &v1.VolumeSource{AzureFile: &v1.AzureFileVolumeSource{}}},
+		{name: "nfs", volume: &v1.VolumeSource{NFS: &v1.NFSVolumeSource{}}},
+		{name: "emptyDir rejected", volume: &v1.VolumeSource{EmptyDir: &v1.EmptyDirVolumeSource{}}, wantErr: `"emptyDir" is not supported`},
+		{name: "no type", volume: &v1.VolumeSource{}, wantErr: "must set one of"},
+		{name: "two types", volume: twoTypes, wantErr: "exactly one volume type"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateAdapterVolumeSources([]AdapterSpec{volumeAdapter("a", tt.volume)}, nil)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			assertContains(t, err, tt.wantErr, true)
+		})
+	}
+	t.Run("changed to hostPath rejected on update", func(t *testing.T) {
+		err := validateAdapterVolumeSources(
+			[]AdapterSpec{volumeAdapter("a", hostPathVolume)}, []AdapterSpec{volumeAdapter("a", pvcVolume)})
+		assertContains(t, err, "hostPath", true)
+	})
+}
+
+func TestIsInferenceSetOwned(t *testing.T) {
+	tests := []struct {
+		name string
+		obj  metav1.ObjectMeta
+		want bool
+	}{
+		{name: "plain", obj: metav1.ObjectMeta{}},
+		{name: "label", obj: metav1.ObjectMeta{Labels: map[string]string{WorkspaceCreatedByInferenceSetLabel: "is1"}}, want: true},
+		{name: "kaito owner", obj: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{APIVersion: "kaito.sh/v1alpha1", Kind: "InferenceSet"}}}, want: true},
+		{name: "foreign group owner", obj: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{APIVersion: "other.io/v1", Kind: "InferenceSet"}}}},
+		{name: "other kind", obj: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{APIVersion: "kaito.sh/v1beta1", Kind: "MultiRoleInference"}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isInferenceSetOwned(&tt.obj); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHasServedModelNameOverride(t *testing.T) {
+	for k, want := range map[string]bool{
+		"served-model-name":   true,
+		"served_model_name":   true,
+		"--served-model-name": true,
+		"max-model-len":       false,
+		"served-model":        false,
+	} {
+		if got := hasServedModelNameOverride(map[string]string{k: "x"}); got != want {
+			t.Errorf("%q: got %v, want %v", k, got, want)
+		}
+	}
+}

@@ -1086,6 +1086,7 @@ const (
 	inferenceReasonModelBundleMismatch = consts.ReasonModelBundleMismatch
 	inferenceReasonImagePullError      = consts.ReasonImagePullError
 	inferenceReasonCrashLoopBackOff    = consts.ReasonContainerCrashLoopBackOff
+	inferenceReasonLoRAAdapterInvalid  = consts.ReasonLoRAAdapterInvalid
 	inferenceReasonOOMKilled           = consts.ReasonContainerOOMKilled
 	inferenceReasonContainerStartError = consts.ReasonContainerStartError
 	inferenceReasonEvicted             = "PodEvicted"
@@ -1253,6 +1254,23 @@ func detectContainerFailure(pods *corev1.PodList) (reason, message string) {
 			match: func(cs corev1.ContainerStatus) (bool, string) {
 				if w := cs.State.Waiting; w != nil && isContainerStartErrorReason(w.Reason) {
 					return true, fmt.Sprintf("container %q failed to start (%s): %s", cs.Name, w.Reason, w.Message)
+				}
+				return false, ""
+			},
+		},
+		{
+			// The vLLM runtime writes a termination message starting with
+			// "LoRAAdapterInvalid:" when a declared adapter is unusable. Checking the
+			// current termination as well as the last one reports it from the first crash.
+			reason: inferenceReasonLoRAAdapterInvalid,
+			match: func(cs corev1.ContainerStatus) (bool, string) {
+				for _, t := range []*corev1.ContainerStateTerminated{cs.State.Terminated, cs.LastTerminationState.Terminated} {
+					if t == nil {
+						continue
+					}
+					if cause, ok := strings.CutPrefix(t.Message, inferenceReasonLoRAAdapterInvalid+":"); ok {
+						return true, fmt.Sprintf("container %q has an invalid LoRA adapter: %s", cs.Name, strings.TrimSpace(cause))
+					}
 				}
 				return false, ""
 			},

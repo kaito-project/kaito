@@ -174,6 +174,9 @@ func TestGeneratePresetInference(t *testing.T) {
 			hasAdapters:    true,
 			expectedVolume: "adapter-volume",
 			expectedEnvVars: []corev1.EnvVar{flashInferSamplerEnvVar, {
+				Name:  expectedAdaptersEnvName,
+				Value: "Adapter-1",
+			}, {
 				Name:  "Adapter-1",
 				Value: "0.5",
 			}},

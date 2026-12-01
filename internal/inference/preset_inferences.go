@@ -141,6 +141,10 @@ const (
 
 	// vllmWSL2EnablePinMemoryEnvName enables pinned memory when vLLM detects WSL2.
 	vllmWSL2EnablePinMemoryEnvName = "VLLM_WSL2_ENABLE_PIN_MEMORY"
+
+	// expectedAdaptersEnvName lists the declared adapter names, comma-separated,
+	// for inference_api.py.
+	expectedAdaptersEnvName = "KAITO_EXPECTED_ADAPTERS"
 )
 
 var (
@@ -785,6 +789,7 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 		}
 
 		mainContainerEnv := buildMainContainerEnv(runtimeName, inferenceParam, gpuConfig, cudaHome, localModelWeightsPath)
+		mainContainerEnv = append(mainContainerEnv, expectedAdaptersEnv(runtimeName, inferenceParam, ctx.Workspace.Inference.Adapters)...)
 
 		ports := append([]corev1.ContainerPort(nil), containerPorts...)
 		if runtimeName == pkgmodel.RuntimeNameVLLM && !isCPUInference {
@@ -1046,6 +1051,25 @@ func SetHFToken(ctx *builder.WorkspaceGeneratorContext, spec *corev1.PodSpec) er
 		}
 	}
 	return nil
+}
+
+// expectedAdaptersEnv returns the env var that declares the adapters vLLM
+// serves, each as "<served-model-name>/<adapter>". The names are also the
+// adapter directory names under the adapter volume.
+func expectedAdaptersEnv(runtimeName pkgmodel.RuntimeName, inferenceParam *pkgmodel.PresetParam, adapters []v1beta1.AdapterSpec) []corev1.EnvVar {
+	if runtimeName != pkgmodel.RuntimeNameVLLM || inferenceParam.VLLM.DisallowLoRA {
+		return nil
+	}
+	names := make([]string, 0, len(adapters))
+	for _, adapter := range adapters {
+		if adapter.Source != nil {
+			names = append(names, adapter.Source.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: expectedAdaptersEnvName, Value: strings.Join(names, ",")}}
 }
 
 func SetAdapterPuller(ctx *builder.WorkspaceGeneratorContext, spec *corev1.PodSpec) error {

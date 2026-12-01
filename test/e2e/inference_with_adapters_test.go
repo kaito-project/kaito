@@ -22,6 +22,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -193,25 +194,7 @@ func createAdapterPVCWithData(storageClassName string, adapterImage string, imag
 		Fail(fmt.Sprintf("Failed to create core client: %v", err))
 	}
 
-	pvcName := fmt.Sprintf("adapter-pvc-%s", string(uuid.NewUUID())[:8])
-	pvc, err := coreClient.CoreV1().PersistentVolumeClaims(namespaceName).Create(ctx, &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      pvcName,
-			Namespace: namespaceName,
-		},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{
-					corev1.ResourceStorage: resource.MustParse("500Mi"),
-				},
-			},
-			StorageClassName: &storageClassName,
-		},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		Fail(fmt.Sprintf("Failed to create PVC: %v", err))
-	}
+	pvcName := createEmptyAdapterPVC(storageClassName, "adapter-pvc")
 
 	volumeName := "adapter-data"
 	volumeMount := corev1.VolumeMount{
@@ -223,7 +206,7 @@ func createAdapterPVCWithData(storageClassName string, adapterImage string, imag
 		Name: volumeName,
 		VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-				ClaimName: pvc.Name,
+				ClaimName: pvcName,
 			},
 		},
 	}
@@ -366,13 +349,16 @@ func validatePVCMounted(workspaceObj *kaitov1beta1.Workspace, pvcName string) {
 	})
 }
 
-func validateAdapterLoadedInVLLM(workspaceObj *kaitov1beta1.Workspace, adapterName string) {
+// validateAdapterLoadedInVLLM checks that vLLM serves the adapter as
+// "<servedModelName>/<adapterName>".
+func validateAdapterLoadedInVLLM(workspaceObj *kaitov1beta1.Workspace, servedModelName, adapterName string) {
 	deploymentName := workspaceObj.Name
+	adapterID := fmt.Sprintf("%q", servedModelName+"/"+adapterName)
 	execOption := corev1.PodExecOptions{
 		Command: []string{
 			"bash",
 			"-c",
-			"apt-get update && apt-get install curl -y; curl -s 127.0.0.1:5000/v1/models | grep " + adapterName,
+			"apt-get update && apt-get install curl -y; curl -s 127.0.0.1:5000/v1/models | grep -F '" + adapterID + "'",
 		},
 		Container: deploymentName,
 		Stdout:    true,
@@ -505,7 +491,7 @@ var _ = Describe("Workspace Preset", func() {
 		}
 		validateInitContainers(workspaceObj, expectedInitContainers)
 
-		validateAdapterLoadedInVLLM(workspaceObj, phi4AdapterName)
+		validateAdapterLoadedInVLLM(workspaceObj, PresetPhi4MiniModel, phi4AdapterName)
 	})
 
 	It("should create a phi4 workspace with volume-based adapter successfully", utils.GinkgoLabelA100Required, func() {
@@ -551,10 +537,106 @@ var _ = Describe("Workspace Preset", func() {
 		// Key volume adapter validations
 		validateNoAdapterInitContainer(workspaceObj)
 		validatePVCMounted(workspaceObj, pvcName)
-		validateAdapterLoadedInVLLM(workspaceObj, volumeAdapterName)
+		validateAdapterLoadedInVLLM(workspaceObj, PresetPhi4MiniModel, volumeAdapterName)
+	})
+
+	It("should report LoRAAdapterInvalid when an InferenceSet adapter is unusable", utils.GinkgoLabelA100Required, func() {
+		const badAdapterName = "empty-adapter"
+
+		By("Creating an empty PVC as the adapter source")
+		pvcName := createEmptyAdapterPVC("managed-csi", "empty-adapter-pvc")
+		defer deleteAdapterPVC(pvcName)
+
+		inferenceSetObj := createPhi4InferenceSetWithAdapterAndVLLM(1, []kaitov1beta1.AdapterSpec{
+			{
+				Source: &kaitov1beta1.DataSource{
+					Name: badAdapterName,
+					Volume: &corev1.VolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+							ClaimName: pvcName,
+						},
+					},
+				},
+			},
+		})
+		defer cleanupResourcesForInferenceSet(inferenceSetObj)
+
+		validateInferenceSetNotReadyWithReason(inferenceSetObj, "LoRAAdapterInvalid", fmt.Sprintf("adapter %q", badAdapterName))
 	})
 
 })
+
+func createPhi4InferenceSetWithAdapterAndVLLM(replicas int, adapters []kaitov1beta1.AdapterSpec) *kaitov1beta1.InferenceSet {
+	inferenceSetObj := &kaitov1beta1.InferenceSet{}
+	By("Creating an InferenceSet CR with phi4 mini preset public mode, vLLM and adapters", func() {
+		uniqueID := fmt.Sprint("preset-phi4-adapter-is-", rand.Intn(1000))
+		inferenceSetObj = utils.GenerateInferenceSetManifestWithVLLM(uniqueID, namespaceName, "", replicas, "Standard_NC24ads_A100_v4",
+			&metav1.LabelSelector{
+				MatchLabels: map[string]string{"kaito-workspace": "public-preset-is-e2e-test-phi4-adapter-vllm"},
+			}, PresetPhi4MiniModel, nil, adapters, "")
+
+		inferenceSetObj.Spec.Template.Annotations = utils.DisableModelStreaming(inferenceSetObj.Spec.Template.Annotations)
+		createAndValidateInferenceSet(inferenceSetObj)
+	})
+	return inferenceSetObj
+}
+
+// createEmptyAdapterPVC creates an empty PVC for adapter data and returns its name.
+func createEmptyAdapterPVC(storageClassName, namePrefix string) string {
+	coreClient, err := utils.GetK8sClientset()
+	if err != nil {
+		Fail(fmt.Sprintf("Failed to create core client: %v", err))
+	}
+
+	pvcName := fmt.Sprintf("%s-%s", namePrefix, string(uuid.NewUUID())[:8])
+	_, err = coreClient.CoreV1().PersistentVolumeClaims(namespaceName).Create(ctx, &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pvcName,
+			Namespace: namespaceName,
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("500Mi"),
+				},
+			},
+			StorageClassName: &storageClassName,
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		Fail(fmt.Sprintf("Failed to create PVC: %v", err))
+	}
+	return pvcName
+}
+
+func deleteAdapterPVC(pvcName string) {
+	coreClient, err := utils.GetK8sClientset()
+	if err != nil {
+		Fail(fmt.Sprintf("Failed to create core client: %v", err))
+	}
+	err = coreClient.CoreV1().PersistentVolumeClaims(namespaceName).Delete(ctx, pvcName, metav1.DeleteOptions{})
+	if err != nil && !errors.IsNotFound(err) {
+		Fail(fmt.Sprintf("Failed to delete PVC %s: %v", pvcName, err))
+	}
+}
+
+func validateInferenceSetNotReadyWithReason(inferenceSetObj *kaitov1beta1.InferenceSet, reason, messageFragment string) {
+	By(fmt.Sprintf("Checking that the InferenceSet is not ready with reason %s", reason), func() {
+		Eventually(func(g Gomega) {
+			err := utils.TestingCluster.KubeClient.Get(ctx, client.ObjectKeyFromObject(inferenceSetObj), inferenceSetObj)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			ready, found := lo.Find(inferenceSetObj.Status.Conditions, func(condition metav1.Condition) bool {
+				return condition.Type == string(kaitov1beta1.InferenceSetConditionTypeReady)
+			})
+			g.Expect(found).To(BeTrue(), "InferenceSetReady condition not found")
+			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(ready.Reason).To(Equal(reason))
+			g.Expect(ready.Message).To(ContainSubstring(messageFragment))
+		}, 30*time.Minute, utils.PollInterval).Should(Succeed(), "InferenceSet did not report %s", reason)
+	})
+}
 
 func createPhi4WorkspaceWithAdapterAndVLLM(numOfNode int, validAdapters []kaitov1beta1.AdapterSpec) *kaitov1beta1.Workspace {
 	workspaceObj := &kaitov1beta1.Workspace{}

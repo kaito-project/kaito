@@ -21,9 +21,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
+	"github.com/kaito-project/kaito/internal/featuregates"
 	"github.com/kaito-project/kaito/pkg/catalog"
 	"github.com/kaito-project/kaito/pkg/estimator"
-	"github.com/kaito-project/kaito/pkg/featuregates"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 )
 
@@ -76,7 +76,7 @@ func resolveModelForEstimation(ctx context.Context, w *kaitov1beta1.Workspace, k
 		if err != nil {
 			return nil, err
 		}
-		return resolved.Model, nil
+		return catalog.WithInferenceConfig(ctx, resolved.Model, w.Inference.Config, w.Namespace, kubeClient)
 	}
 
 	token := ""
@@ -90,5 +90,9 @@ func resolveModelForEstimation(ctx context.Context, w *kaitov1beta1.Workspace, k
 			return nil, fmt.Errorf("failed to resolve access token for model %q: %w", name, err)
 		}
 	}
-	return catalog.GetModelByNameWithToken(ctx, name, token)
+	m, err := catalog.GetModelByNameWithToken(ctx, name, token)
+	if err != nil {
+		return nil, err
+	}
+	return catalog.WithInferenceConfig(ctx, m, w.Inference.Config, w.Namespace, kubeClient)
 }

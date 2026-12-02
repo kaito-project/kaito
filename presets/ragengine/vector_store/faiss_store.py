@@ -37,6 +37,12 @@ class FaissVectorStoreHandler(BaseVectorStore):
             and vector_store.client.metric_type == faiss.METRIC_L2
         )
 
+    def _filters_in_vector_store(self, index_name: str) -> bool:
+        # llama-index's FAISS stores raise on metadata filters. An index
+        # loaded from llama-index's JSON format uses a SimpleVectorStore,
+        # which applies them.
+        return not isinstance(self.index_map[index_name].vector_store, FaissVectorStore)
+
     def _create_storage_context_for_load(
         self, index_name: str, path: str
     ) -> StorageContext:

@@ -14,9 +14,12 @@
 
 import asyncio
 import concurrent.futures
+import contextvars
 import json
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -37,7 +40,6 @@ from openai.types.chat import (
     CompletionCreateParams,
 )
 from pydantic import PrivateAttr
-from requests.exceptions import HTTPError
 
 from ragengine import __version__
 from ragengine.config import (
@@ -63,15 +65,43 @@ DEFAULT_HEADERS = {
     "User-Agent": USER_AGENT,
 }
 
+# The LLM params of the request this task serves. One Inference serves every
+# request and requests run side by side, so the params must not live on the
+# instance, or one request's params would leak into another's.
+_request_params: contextvars.ContextVar[dict] = contextvars.ContextVar(
+    "ragengine_llm_params", default={}
+)
+
+# One Inference instance serves every request, so the usage an LLM call reports is
+# handed to the request that made the call through this context variable, not
+# through an attribute of the instance (see capture_llm_usage).
+_captured_llm_usage: ContextVar[dict | None] = ContextVar(
+    "captured_llm_usage", default=None
+)
+
+
+@contextmanager
+def capture_llm_usage() -> Iterator[dict]:
+    """Capture the usage reported by the LLM calls made within the block.
+
+    Yields a dict. After an LLM call made in this context, or in a task started from
+    it, its "usage" key holds the usage that call reported (the last call's, if
+    there are several). Concurrent requests each capture only their own calls.
+    """
+    captured: dict = {}
+    token = _captured_llm_usage.set(captured)
+    try:
+        yield captured
+    finally:
+        _captured_llm_usage.reset(token)
+
 
 class Inference(CustomLLM):
-    params: dict = {}
     _default_model: str = None
     _default_max_model_len: int = None
     _model_retrieval_attempted: bool = False
     _async_http_client: httpx.AsyncClient = PrivateAttr(default=None)
     _token_encoder: Any = None
-    last_usage: dict = None  # Store usage from last LLM API call
 
     async def _get_httpx_client(self):
         """Lazily initializes the HTTP client on first request."""
@@ -82,10 +112,10 @@ class Inference(CustomLLM):
         return self._async_http_client
 
     def set_params(self, params: dict) -> None:
-        self.params = params
+        _request_params.set(params)
 
     def get_param(self, key, default=None):
-        return self.params.get(key, default)
+        return _request_params.get().get(key, default)
 
     @llm_completion_callback()
     def stream_complete(self, prompt: str, **kwargs: Any) -> CompletionResponseGen:
@@ -93,8 +123,10 @@ class Inference(CustomLLM):
 
     def run_async_coroutine(self, coro):
         with concurrent.futures.ThreadPoolExecutor() as executor:
-            # Submit a task that creates its own event loop using asyncio.run
-            future = executor.submit(asyncio.run, coro)
+            # Submit a task that creates its own event loop using asyncio.run.
+            # Run it in a copy of this context so it sees the request's params.
+            ctx = contextvars.copy_context()
+            future = executor.submit(ctx.run, asyncio.run, coro)
             return future.result()
 
     @llm_completion_callback()
@@ -120,7 +152,9 @@ class Inference(CustomLLM):
         self, prompt: str, formatted: bool = False, **kwargs: Any
     ) -> CompletionResponse:
         try:
-            return await self._async_completions(prompt, **kwargs, **self.params)
+            return await self._async_completions(
+                prompt, **kwargs, **_request_params.get()
+            )
         except HTTPException as http_exc:
             raise http_exc
         except Exception as e:
@@ -130,7 +164,7 @@ class Inference(CustomLLM):
             )
         finally:
             # Clear params after the completion is done
-            self.params = {}
+            _request_params.set({})
 
     @llm_chat_callback()
     def chat(
@@ -188,7 +222,8 @@ class Inference(CustomLLM):
                 )
 
             # if max_tokens is not provided but content length is less than the context window, we can pass None for max_tokens to allow the model to decide
-            max_tokens = kwargs.get("max_tokens")
+            # The RAG chat path passes the request's max_tokens via set_params().
+            max_tokens = kwargs.get("max_tokens", self.get_param("max_tokens"))
             if max_tokens is not None:
                 logger.info(f"Using provided max_tokens: {max_tokens} tokens")
                 if max_tokens > LLM_CONTEXT_WINDOW:
@@ -233,15 +268,17 @@ class Inference(CustomLLM):
                 ],
             }
 
-            # Add any additional parameters from self.params onto request
-            for key, value in self.params.items():
+            # Add any additional parameters of this request onto the LLM request
+            for key, value in _request_params.get().items():
                 if key not in req:
                     req[key] = value
 
             resp = await self._async_post_request_raw(data=req, headers=DEFAULT_HEADERS)
 
-            # Store usage information from LLM response for later retrieval
-            self.last_usage = resp.get("usage")
+            # Hand the usage to the request that made this call (see capture_llm_usage)
+            captured = _captured_llm_usage.get()
+            if captured is not None:
+                captured["usage"] = resp.get("usage")
 
             return ChatResponse(
                 logprobs=resp.get("logprobs", None),
@@ -263,7 +300,7 @@ class Inference(CustomLLM):
             )
         finally:
             # Clear params after the completion is done
-            self.params = {}
+            _request_params.set({})
 
     async def chat_completions_passthrough(
         self, chatCompletionsRequest: CompletionCreateParams, **kwargs: Any
@@ -389,12 +426,12 @@ class Inference(CustomLLM):
         # self._debug_curl_command(data)
         try:
             # add extended params
-            for key, value in self.params.items():
+            for key, value in _request_params.get().items():
                 if key not in data:
                     data[key] = value
             resp = await self._async_post_request_raw(data, headers=DEFAULT_HEADERS)
             return self._completions_json_to_response(resp)
-        except HTTPError as e:
+        except httpx.HTTPStatusError as e:
             if not model_name and e.response.status_code == 400:
                 logger.warning(
                     f"Potential issue with 'model' parameter in API response. "
@@ -453,7 +490,7 @@ class Inference(CustomLLM):
             logger.error(
                 f'Error fetching models from {models_url}: {e}. "model" parameter will not be included with inference call.'
             )
-            return None
+            return None, None
 
     def _get_default_model_info(self) -> (str, int):
         """

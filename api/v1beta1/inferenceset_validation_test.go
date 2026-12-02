@@ -21,8 +21,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"knative.dev/pkg/apis"
 
-	"github.com/kaito-project/kaito/pkg/consts"
-	"github.com/kaito-project/kaito/pkg/featuregates"
 	"github.com/kaito-project/kaito/pkg/model"
 )
 
@@ -123,13 +121,13 @@ func TestInferenceSetBenchmarkHelpers(t *testing.T) {
 	}
 	assert.Equal(t, model.RuntimeNameVLLM, GetInferenceSetRuntimeName(is))
 	assert.True(t, IsInferenceSetBenchmarkEnabled(is))
-	assert.True(t, ShouldRunInferenceSetBenchmark(is))
+	assert.True(t, ShouldRunInferenceSetBenchmark(testCtx(), is))
 
 	is.Spec.Template.Resource.InstanceType = "Standard_D8s_v5"
-	assert.False(t, ShouldRunInferenceSetBenchmark(is), "basic CPU inference should skip parent benchmark applicability")
+	assert.False(t, ShouldRunInferenceSetBenchmark(testCtx(), is), "basic CPU inference should skip parent benchmark applicability")
 
 	is.Annotations[AnnotationDisableBenchmark] = "true"
-	assert.False(t, ShouldRunInferenceSetBenchmark(is))
+	assert.False(t, ShouldRunInferenceSetBenchmark(testCtx(), is))
 }
 
 func TestInferenceSetValidatePassesBaselineToWorkspaceValidation(t *testing.T) {
@@ -240,14 +238,51 @@ func TestInferenceSetValidateSelector(t *testing.T) {
 }
 
 func TestInferenceSetBenchmarkApplicabilityRequiresDeclaredCPUType(t *testing.T) {
-	old := featuregates.FeatureGates[featuregates.FeatureFlagVLLM]
-	t.Cleanup(func() { featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = old })
-	featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = true
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
 	is := &InferenceSet{Spec: InferenceSetSpec{Template: InferenceSetTemplate{Inference: InferenceSpec{Preset: &PresetSpec{PresetMeta: PresetMeta{Name: "test-model"}}}}}}
-	assert.True(t, ShouldRunInferenceSetBenchmark(is), "label-only targets do not select CPU")
+	assert.True(t, ShouldRunInferenceSetBenchmark(testCtx(), is), "label-only targets do not select CPU")
 	is.Spec.Template.Resource.InstanceType = "Standard_D16s_v6"
-	assert.False(t, ShouldRunInferenceSetBenchmark(is), "declared CPU skips benchmark")
+	assert.False(t, ShouldRunInferenceSetBenchmark(testCtx(), is), "declared CPU skips benchmark")
 	is.Spec.Template.Resource.InstanceType = "Standard_NC6s_v3"
-	assert.True(t, ShouldRunInferenceSetBenchmark(is), "GPU behavior unchanged")
+	assert.True(t, ShouldRunInferenceSetBenchmark(testCtx(), is), "GPU behavior unchanged")
+}
+
+const isImmutableMsg = "adapters are immutable; delete and recreate the InferenceSet"
+
+func TestInferenceSetValidateAdapterImmutability(t *testing.T) {
+	original := ValidateInferenceSetWorkspace
+	t.Cleanup(func() { ValidateInferenceSetWorkspace = original })
+	ValidateInferenceSetWorkspace = func(context.Context, *InferenceSet) *apis.FieldError { return nil }
+
+	newIS := func(annotations map[string]string, replicas int32, adapters ...AdapterSpec) *InferenceSet {
+		is := &InferenceSet{ObjectMeta: metav1.ObjectMeta{Name: "is1", Namespace: "kaito"}}
+		is.Spec.Replicas = &replicas
+		is.Spec.Template.Annotations = annotations
+		is.Spec.Template.Inference.Adapters = adapters
+		return is
+	}
+	base := newIS(nil, 1, imageAdapter("a"), imageAdapter("b"))
+	tests := []struct {
+		name   string
+		is     *InferenceSet
+		reject bool
+	}{
+		{name: "adapter added", is: newIS(nil, 1, imageAdapter("a"), imageAdapter("b"), imageAdapter("c")), reject: true},
+		{name: "adapter removed", is: newIS(nil, 1, imageAdapter("a")), reject: true},
+		{name: "adapters reordered", is: newIS(nil, 1, imageAdapter("b"), imageAdapter("a")), reject: true},
+		{name: "adapter source changed", is: newIS(nil, 1, imageAdapter("a"), volumeAdapter("b", pvcVolume)), reject: true},
+		{name: "replicas changed", is: newIS(nil, 3, imageAdapter("a"), imageAdapter("b"))},
+		{name: "unrelated annotation added", is: newIS(map[string]string{"x": "y"}, 1, imageAdapter("a"), imageAdapter("b"))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertContains(t, tt.is.Validate(apis.WithinUpdate(context.Background(), base)), isImmutableMsg, tt.reject)
+		})
+	}
+
+	t.Run("hostPath adapter rejected on create", func(t *testing.T) {
+		is := newIS(nil, 1, volumeAdapter("a", hostPathVolume))
+		err := is.Validate(context.Background())
+		assertContains(t, err, `adapter volume type "hostPath" is not supported`, true)
+		assertContains(t, err, "spec.template.inference.adapters[0].source.volumeSource", true)
+	})
 }

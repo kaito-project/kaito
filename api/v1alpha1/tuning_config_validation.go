@@ -28,8 +28,8 @@ import (
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kaito-project/kaito/api/env"
 	"github.com/kaito-project/kaito/api/internal/validation"
-	"github.com/kaito-project/kaito/pkg/k8sclient"
 )
 
 type Config struct {
@@ -142,8 +142,14 @@ func validateTrainingArgsViaConfigMap(cm *corev1.ConfigMap) *apis.FieldError {
 
 				// Ensure the user-specified directory is under baseDir
 				baseDir := "/mnt"
-				cleanPath := filepath.Clean(filepath.Join(baseDir, userSpecifiedDir))
-				if cleanPath == baseDir || !strings.HasPrefix(cleanPath, baseDir) {
+				// Same policy as tuning.PrepareOutputDir: paths already under baseDir are not re-joined,
+				// so traversal like "/mnt/../mnt-evil" is caught here instead of in the controller.
+				cleanPath := userSpecifiedDir
+				if cleanPath != baseDir && !strings.HasPrefix(cleanPath, baseDir+"/") {
+					cleanPath = filepath.Join(baseDir, cleanPath)
+				}
+				cleanPath = filepath.Clean(cleanPath)
+				if cleanPath == baseDir || !strings.HasPrefix(cleanPath, baseDir+"/") {
 					return apis.ErrInvalidValue(fmt.Sprintf("Invalid output_dir specified: '%s', must be a directory", userSpecifiedDir), "output_dir")
 				}
 			}
@@ -266,11 +272,12 @@ func validateTuningConfigMapSchema(cm *corev1.ConfigMap) *apis.FieldError {
 
 func (r *TuningSpec) validateConfigMap(ctx context.Context, namespace string, methodLowerCase string, configMapName string) (errs *apis.FieldError) {
 	var cm corev1.ConfigMap
-	if k8sclient.Client == nil {
-		errs = errs.Also(apis.ErrGeneric("Failed to obtain client from context.Context"))
+	c, err := env.FromContext(ctx).RequireClient()
+	if err != nil {
+		errs = errs.Also(apis.ErrGeneric(err.Error()))
 		return errs
 	}
-	err := k8sclient.Client.Get(ctx, client.ObjectKey{Name: configMapName, Namespace: namespace}, &cm)
+	err = c.Get(ctx, client.ObjectKey{Name: configMapName, Namespace: namespace}, &cm)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			errs = errs.Also(apis.ErrGeneric(fmt.Sprintf("ConfigMap '%s' specified in 'config' not found in namespace '%s'", r.Config, namespace), "config"))

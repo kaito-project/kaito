@@ -22,6 +22,26 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+func TestParseGPUMemoryUtilization(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"0.70", 0.7},
+		{" 0.7 ", 0.7},
+		{"7e-1", 0.7},
+		{"1", 1},
+	} {
+		got, err := ParseGPUMemoryUtilization(tc.value)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got)
+	}
+	for _, value := range []string{"", "zero", "0", "-0.1", "1.01", "NaN", "+Inf", "-Inf"} {
+		_, err := ParseGPUMemoryUtilization(value)
+		require.ErrorContains(t, err, "gpu-memory-utilization", value)
+	}
+}
+
 func TestParseHuggingFaceModelVersion(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -127,6 +147,41 @@ func TestParseHuggingFaceModelVersion(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tt.expectedRepoId, repoId)
 				assert.Equal(t, tt.expectedRevision, revision)
+			}
+		})
+	}
+}
+
+func TestBuildCmdStr(t *testing.T) {
+	tests := []struct {
+		name      string
+		runParams []map[string]string
+		expected  string
+	}{
+		{
+			name:      "keys within a map are sorted",
+			runParams: []map[string]string{{"b": "2", "a": "1", "flag": ""}},
+			expected:  "base --a=1 --b=2 --flag",
+		},
+		{
+			name: "map order is kept and each map is sorted",
+			runParams: []map[string]string{
+				{"z": "1", "y": "", "x": "3"},
+				{"c": "", "b": "2", "a": "1"},
+			},
+			expected: "base --x=3 --y --z=1 --a=1 --b=2 --c",
+		},
+		{
+			name:      "empty map returns base command",
+			runParams: []map[string]string{{}},
+			expected:  "base",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Go randomizes map iteration, so repeat to catch order dependence.
+			for range 20 {
+				assert.Equal(t, tt.expected, buildCmdStr("base", tt.runParams...))
 			}
 		})
 	}

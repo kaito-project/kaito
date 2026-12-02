@@ -14,12 +14,12 @@
 package v1beta1
 
 import (
+	"context"
 	"path"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/kaito-project/kaito/pkg/featuregates"
 	"github.com/kaito-project/kaito/pkg/model"
 )
 
@@ -117,6 +117,13 @@ const (
 	LocalWeightsHostPathPrefix = "/opt/kaito/models"
 )
 
+// Model streaming and mirror annotations on a Workspace.
+const (
+	AnnotationModelStreaming          = KAITOPrefix + "model-streaming"
+	AnnotationModelMirrorStorageClass = KAITOPrefix + "model-mirror-storage-class"
+	AnnotationStreamingServiceAccount = KAITOPrefix + "streaming-service-account"
+)
+
 // Valid values for AnnotationPerformanceMode.
 const (
 	PerformanceModeBalanced      = "balanced"
@@ -202,10 +209,6 @@ const (
 func GetWorkspaceRuntimeName(ws *Workspace) model.RuntimeName {
 	if ws == nil {
 		panic("workspace is nil")
-	}
-
-	if !featuregates.FeatureGates[featuregates.FeatureFlagVLLM] {
-		return model.RuntimeNameHuggingfaceTransformers
 	}
 
 	runtime := model.RuntimeNameVLLM
@@ -370,10 +373,6 @@ func GetInferenceSetRuntimeName(iObj *InferenceSet) model.RuntimeName {
 		panic("inferenceset is nil")
 	}
 
-	if !featuregates.FeatureGates[featuregates.FeatureFlagVLLM] {
-		return model.RuntimeNameHuggingfaceTransformers
-	}
-
 	runtime := model.RuntimeNameVLLM
 	name := iObj.Annotations[AnnotationWorkspaceRuntime]
 	switch name {
@@ -393,9 +392,9 @@ func IsInferenceSetBenchmarkEnabled(iObj *InferenceSet) bool {
 
 // ShouldRunInferenceSetBenchmark reports whether the InferenceSet's child workspaces should
 // run the post-load benchmark.
-func ShouldRunInferenceSetBenchmark(iObj *InferenceSet) bool {
+func ShouldRunInferenceSetBenchmark(ctx context.Context, iObj *InferenceSet) bool {
 	return IsInferenceSetBenchmarkEnabled(iObj) &&
 		GetInferenceSetRuntimeName(iObj) == model.RuntimeNameVLLM &&
 		iObj.Spec.Template.Inference.Preset != nil &&
-		!IsCPUInferenceTarget(&iObj.Spec.Template.Inference, iObj.Spec.Template.Resource.InstanceType)
+		!IsCPUInferenceTarget(ctx, &iObj.Spec.Template.Inference, iObj.Spec.Template.Resource.InstanceType)
 }

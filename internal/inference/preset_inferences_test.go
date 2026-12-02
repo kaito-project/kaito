@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,19 +39,23 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/kaito-project/kaito/api/env"
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
 	"github.com/kaito-project/kaito/api/v1beta1"
+	iaccel "github.com/kaito-project/kaito/internal/accelerator"
+	acceleratorcpu "github.com/kaito-project/kaito/internal/accelerator/cpu"
 	"github.com/kaito-project/kaito/internal/cache"
 	"github.com/kaito-project/kaito/internal/estimator/nodesestimator"
+	"github.com/kaito-project/kaito/internal/featuregates"
 	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/internal/k8s/nodes"
 	"github.com/kaito-project/kaito/internal/manifests"
 	"github.com/kaito-project/kaito/internal/manifests/builder"
 	"github.com/kaito-project/kaito/internal/testutil"
+	"github.com/kaito-project/kaito/pkg/accelerator"
 	"github.com/kaito-project/kaito/pkg/accelerator/nvidia"
 	"github.com/kaito-project/kaito/pkg/catalog"
 	"github.com/kaito-project/kaito/pkg/consts"
-	"github.com/kaito-project/kaito/pkg/featuregates"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 	"github.com/kaito-project/kaito/pkg/sku"
 )
@@ -169,6 +174,9 @@ func TestGeneratePresetInference(t *testing.T) {
 			hasAdapters:    true,
 			expectedVolume: "adapter-volume",
 			expectedEnvVars: []corev1.EnvVar{flashInferSamplerEnvVar, {
+				Name:  expectedAdaptersEnvName,
+				Value: "Adapter-1",
+			}, {
 				Name:  "Adapter-1",
 				Value: "0.5",
 			}},
@@ -1504,7 +1512,7 @@ func TestDefaultTolerations(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CLOUD_PROVIDER", tc.cloudProvider)
 
-			actual := defaultTolerations(tc.workspace)
+			actual := defaultTolerations(env.WithEnv(context.Background(), &env.Env{CloudProvider: env.CloudProvider(tc.cloudProvider)}), tc.workspace)
 			hasSpot := false
 			hasGPU := false
 			hasCPU := false
@@ -1540,7 +1548,7 @@ func TestApplyCPUDedicatedPlacement(t *testing.T) {
 	cpuWS.Resource = v1beta1.ResourceSpec{InstanceType: "Standard_D16s_v6"}
 
 	spec := &corev1.PodSpec{}
-	applyCPUDedicatedPlacement(cpuWS, spec, true)
+	applyExclusivePlacement(cpuWS, spec, iaccel.ForType(accelerator.TypeCPU))
 	if spec.Affinity == nil || spec.Affinity.PodAntiAffinity == nil {
 		t.Fatalf("expected pod anti-affinity to be configured")
 	}
@@ -1551,18 +1559,18 @@ func TestApplyCPUDedicatedPlacement(t *testing.T) {
 	if terms[0].TopologyKey != corev1.LabelHostname {
 		t.Fatalf("topologyKey = %q, want %q", terms[0].TopologyKey, corev1.LabelHostname)
 	}
-	if got := terms[0].LabelSelector.MatchLabels[cpuInferenceWorkloadLabel]; got != "true" {
+	if got := terms[0].LabelSelector.MatchLabels[acceleratorcpu.LabelExclusiveWorkload]; got != "true" {
 		t.Fatalf("CPU workload selector = %q, want true", got)
 	}
 
 	require.NotNil(t, terms[0].NamespaceSelector, "CPU exclusivity must span all namespaces")
 	require.Empty(t, terms[0].NamespaceSelector.MatchLabels)
 	standaloneSpec := &corev1.PodSpec{}
-	applyCPUDedicatedPlacement(&v1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-b"}}, standaloneSpec, true)
+	applyExclusivePlacement(&v1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-b"}}, standaloneSpec, iaccel.ForType(accelerator.TypeCPU))
 	if standaloneSpec.Affinity == nil || standaloneSpec.Affinity.PodAntiAffinity == nil {
 		t.Fatalf("expected standalone cpu workspace to get pod anti-affinity")
 	}
-	if got := standaloneSpec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchLabels[cpuInferenceWorkloadLabel]; got != "true" {
+	if got := standaloneSpec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchLabels[acceleratorcpu.LabelExclusiveWorkload]; got != "true" {
 		t.Fatalf("CPU workload selector = %q, want true", got)
 	}
 }
@@ -1638,35 +1646,36 @@ func TestV41ExtendsVLLMEngineReadyTimeout(t *testing.T) {
 	}
 }
 
-func TestQwen4ExpDisablesPLECPUOffloadOnA100(t *testing.T) {
-	params := &pkgmodel.PresetParam{
-		Metadata: pkgmodel.Metadata{
-			Architectures: []string{"Qwen4ExpForConditionalGeneration"},
-		},
-	}
+func TestQwen4ExpKeepsPLEOnDeviceOnA100(t *testing.T) {
 	for _, tc := range []struct {
-		gpuModel string
-		want     bool
+		gpuModel     string
+		wantFlag     bool
+		architecture string
 	}{
-		{gpuModel: "NVIDIA A100", want: true},
-		{gpuModel: "NVIDIA H100", want: false},
+		{gpuModel: "NVIDIA A100", wantFlag: true, architecture: "Qwen4ExpForConditionalGeneration"},
+		{gpuModel: "A100-SXM4-80GB", wantFlag: true, architecture: "Qwen4ExpForCausalLM"},
+		{gpuModel: "NVIDIA H100", wantFlag: false, architecture: "Qwen4ExpForConditionalGeneration"},
 	} {
 		t.Run(tc.gpuModel, func(t *testing.T) {
-			env := buildMainContainerEnv(
-				pkgmodel.RuntimeNameVLLM,
-				params,
-				&sku.GPUConfig{GPUModel: tc.gpuModel},
-				"",
-				"",
-			)
-			hasOverride := false
-			for _, variable := range env {
-				if variable.Name == "VLLM_PLE_CPU_OFFLOAD" {
-					hasOverride = variable.Value == "0"
-				}
+			params := &pkgmodel.PresetParam{
+				Metadata: pkgmodel.Metadata{Architectures: []string{tc.architecture}},
 			}
-			if hasOverride != tc.want {
-				t.Fatalf("VLLM_PLE_CPU_OFFLOAD=0 present = %v, want %v", hasOverride, tc.want)
+			gpuConfig := &sku.GPUConfig{GPUModel: tc.gpuModel}
+			applyGeneratorRuntimeOverrides(params, gpuConfig)
+			value, ok := params.VLLM.ModelRunParams["engram-config"]
+			if tc.wantFlag {
+				if !ok || value != `'{"cpu_offload":false}'` {
+					t.Fatalf("engram-config = %q (set=%v), want '{\"cpu_offload\":false}'", value, ok)
+				}
+			} else if ok {
+				t.Fatalf("unexpected engram-config = %q", value)
+			}
+
+			// The env var was removed from vLLM; the run param above replaces it.
+			for _, variable := range buildMainContainerEnv(pkgmodel.RuntimeNameVLLM, params, gpuConfig, "", "") {
+				if variable.Name == "VLLM_PLE_CPU_OFFLOAD" {
+					t.Fatalf("unexpected VLLM_PLE_CPU_OFFLOAD env var")
+				}
 			}
 		})
 	}
@@ -1691,12 +1700,23 @@ func TestApplyGeneratorRuntimeOverrides(t *testing.T) {
 			},
 		},
 		{
-			name:          "BYO A100 uses BF16",
+			name:          "BYO A100 uses BF16 and keeps Engram on-device",
 			architectures: []string{"Qwen4ExpForConditionalGeneration"},
 			gpuModel:      "A100-SXM4-80GB",
 			want: map[string]string{
 				"gpu-memory-utilization":            "0.92",
 				"attention-config.indexer_kv_dtype": "bf16",
+				"engram-config":                     `'{"cpu_offload":false}'`,
+			},
+		},
+		{
+			name:          "Engram arch default preserved off A100",
+			architectures: []string{"DeepseekV41ForCausalLM"},
+			gpuModel:      "NVIDIA H100",
+			runParams:     map[string]string{"engram-config": `'{"cpu_offload":true}'`},
+			want: map[string]string{
+				"gpu-memory-utilization": "0.92",
+				"engram-config":          `'{"cpu_offload":true}'`,
 			},
 		},
 		{
@@ -1857,11 +1877,6 @@ func TestInjectRoutingSidecar(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Enable vLLM feature gate for runtime detection
-			originalVLLM := featuregates.FeatureGates[featuregates.FeatureFlagVLLM]
-			featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = true
-			defer func() { featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = originalVLLM }()
-
 			workspace := &v1beta1.Workspace{}
 			workspace.Labels = tc.labels
 
@@ -1986,7 +2001,7 @@ func TestInjectLMCacheSidecar(t *testing.T) {
 		}},
 	}
 
-	injectLMCacheSidecar(spec, "workspace", "2")
+	injectLMCacheSidecar(spec, "workspace", "2", iaccel.ForType(accelerator.TypeNVIDIA).SharedDeviceEnv())
 
 	assert.Nil(t, spec.RuntimeClassName)
 	require.Len(t, spec.InitContainers, 1)
@@ -2100,6 +2115,7 @@ func TestConfigureLMCacheSidecarReturnsConfigErrors(t *testing.T) {
 			modifier := ConfigureLMCacheSidecar(&lmCacheResolvedConfig{
 				runtimeName: pkgmodel.RuntimeNameVLLM,
 				runParams:   map[string]string{"tensor-parallel-size": "1"},
+				driver:      iaccel.ForType(accelerator.TypeNVIDIA),
 			})
 
 			err := modifier(&builder.WorkspaceGeneratorContext{
@@ -2541,33 +2557,24 @@ func TestGeneratePresetInferenceCUDAToolkitProvisioner(t *testing.T) {
 
 func TestPresetInferenceRuntimeImages(t *testing.T) {
 	testutil.RegisterTestModel()
-	oldVLLM := featuregates.FeatureGates[featuregates.FeatureFlagVLLM]
-	t.Cleanup(func() {
-		featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = oldVLLM
-	})
 	for _, tc := range []struct {
-		name, instanceType, runtime     string
-		vllmEnabled, wantCPU, wantError bool
+		name, instanceType, runtime string
+		wantCPU, wantError          bool
 	}{
-		{"cpu vllm", "Standard_D8s_v5", "vllm", true, true, false},
-		{"cpu default runtime", "Standard_D8s_v5", "", true, true, false},
-		{"cpu transformers rejected", "Standard_D8s_v5", "transformers", true, false, true},
-		{"cpu transformers without vllm gate rejected", "Standard_D8s_v5", "transformers", false, false, true},
-		{"cpu requires vllm gate", "Standard_D8s_v5", "vllm", false, false, true},
-		{"cpu default requires vllm gate", "Standard_D8s_v5", "", false, false, true},
-		{"gpu transformers unchanged", "Standard_NC6s_v3", "transformers", true, false, false},
-		{"gpu vllm unchanged", "Standard_NC6s_v3", "vllm", true, false, false},
-		{"ARM does not select CPU image", "Standard_D16ps_v5", "vllm", true, false, false},
-		{"label-only does not select CPU image", "", "vllm", true, false, false},
-		{"unknown does not select CPU image", "unknown", "vllm", true, false, false},
-		{"gpu default without vllm unchanged", "Standard_NC6s_v3", "", false, false, false},
+		{"cpu vllm", "Standard_D8s_v5", "vllm", true, false},
+		{"cpu default runtime", "Standard_D8s_v5", "", true, false},
+		{"cpu transformers rejected", "Standard_D8s_v5", "transformers", false, true},
+		{"gpu transformers unchanged", "Standard_NC6s_v3", "transformers", false, false},
+		{"gpu vllm unchanged", "Standard_NC6s_v3", "vllm", false, false},
+		{"ARM does not select CPU image", "Standard_D16ps_v5", "vllm", false, false},
+		{"label-only does not select CPU image", "", "vllm", false, false},
+		{"unknown does not select CPU image", "unknown", "vllm", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = tc.vllmEnabled
 			ws := testutil.MockWorkspaceWithPresetVLLM.DeepCopy()
 			ws.Resource.InstanceType = tc.instanceType
 			ws.Annotations = map[string]string{v1beta1.AnnotationWorkspaceRuntime: tc.runtime}
-			image, err := GetDesiredInferenceImageName(ws)
+			image, err := GetDesiredInferenceImageName(context.Background(), ws)
 			if tc.wantError {
 				require.ErrorContains(t, err, "CPU preset inference supports only vllm")
 				assert.Empty(t, image)
@@ -2614,11 +2621,6 @@ func assertNoLMCacheSidecar(t *testing.T, spec *corev1.PodSpec) {
 
 func TestGeneratePresetInference_VLLMCPUSkipsLMCache(t *testing.T) {
 	testutil.RegisterTestModel()
-	oldVLLM := featuregates.FeatureGates[featuregates.FeatureFlagVLLM]
-	t.Cleanup(func() {
-		featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = oldVLLM
-	})
-	featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = true
 	for _, runtimeName := range []string{"", "vllm"} {
 		t.Run("runtime="+runtimeName, func(t *testing.T) {
 			ws := testutil.MockWorkspaceWithPresetVLLM.DeepCopy()
@@ -2654,10 +2656,14 @@ func TestConfigureLMCacheSidecarCPUAndGPU(t *testing.T) {
 				LivenessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(5000)}}},
 			}}}
 			before := spec.DeepCopy()
+			driver := iaccel.ForType(accelerator.TypeNVIDIA)
+			if tc.cpu {
+				driver = iaccel.ForType(accelerator.TypeCPU)
+			}
 			modifier := ConfigureLMCacheSidecar(&lmCacheResolvedConfig{
 				runtimeName: pkgmodel.RuntimeNameVLLM,
 				runParams:   map[string]string{"tensor-parallel-size": "1", "kaito-kv-cache-cpu-memory-utilization": "0.5"},
-				targetCPU:   tc.cpu,
+				driver:      driver,
 			})
 			// CPU must return before querying a user ConfigMap or modifying the pod.
 			err := modifier(&builder.WorkspaceGeneratorContext{Ctx: t.Context(), Workspace: workspace}, spec)
@@ -2684,9 +2690,9 @@ func TestCPUPlacementPreservesNodeAffinity(t *testing.T) {
 			spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms = append(spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms, corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{"cpu"}}}})
 		}
 		original := spec.DeepCopy()
-		applyCPUDedicatedPlacement(ws, spec, false)
+		applyExclusivePlacement(ws, spec, iaccel.ForType(accelerator.TypeNVIDIA))
 		require.Equal(t, original, spec, "GPU affinity must stay unchanged")
-		applyCPUDedicatedPlacement(ws, spec, true)
+		applyExclusivePlacement(ws, spec, iaccel.ForType(accelerator.TypeCPU))
 		require.Equal(t, original.Affinity.NodeAffinity, spec.Affinity.NodeAffinity, "CPU placement must not impose an architecture")
 		require.Len(t, spec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution, 1)
 	}
@@ -2699,11 +2705,11 @@ func TestGeneratePresetInference_CapturedTarget(t *testing.T) {
 	testutil.RegisterTestModel()
 	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
 	t.Setenv("PRESET_REGISTRY_NAME", "test-registry")
-	oldNAP, oldVLLM := featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning], featuregates.FeatureGates[featuregates.FeatureFlagVLLM]
+	oldNAP := featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning]
 	t.Cleanup(func() {
-		featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning], featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = oldNAP, oldVLLM
+		featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] = oldNAP
 	})
-	featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning], featuregates.FeatureGates[featuregates.FeatureFlagVLLM] = true, true
+	featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] = true
 	for _, cpu := range []bool{true, false} {
 		t.Run(fmt.Sprintf("CPU=%t", cpu), func(t *testing.T) {
 			scheme := runtime.NewScheme()
@@ -2747,11 +2753,26 @@ func TestGeneratePresetInference_CapturedTarget(t *testing.T) {
 			spec := &corev1.PodSpec{}
 			require.NoError(t, GenerateInferencePodSpec(config, 1, "", "", "", &lmCacheResolvedConfig{})(gctx, spec))
 			require.Equal(t, readsAtCapture, reads, "pod generation must reuse the captured target")
-			require.Equal(t, getPresetInferenceImageName(pkgmodel.RuntimeNameVLLM, cpu), spec.Containers[0].Image)
+			wantImage := GetBaseImageName(catalog.MustGet("base"))
+			wantTolerations := []corev1.Toleration{
+				{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpExists, Key: "nvidia.com/gpu"},
+				{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpEqual, Key: "sku", Value: "gpu"},
+			}
+			if cpu {
+				wantImage = GetBaseImageName(catalog.MustGet("base-cpu"))
+				wantTolerations = []corev1.Toleration{
+					{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpEqual, Key: "sku", Value: "cpu"},
+				}
+			}
+			wantTolerations = append(wantTolerations, corev1.Toleration{
+				Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpEqual,
+				Key: "kubernetes.azure.com/scalesetpriority", Value: "spot",
+			})
+			require.Equal(t, wantImage, spec.Containers[0].Image)
 			_, hasGPU := spec.Containers[0].Resources.Limits[corev1.ResourceName("nvidia.com/gpu")]
 			require.Equal(t, !cpu, hasGPU)
 			require.NotNil(t, spec.Containers[0].ReadinessProbe.HTTPGet)
-			require.Equal(t, defaultTolerationsForTarget(cpu), spec.Tolerations)
+			require.Equal(t, wantTolerations, spec.Tolerations)
 			_, err = getGPUConfig(gctx)
 			if cpu {
 				require.NoError(t, err)
@@ -2787,7 +2808,7 @@ func TestCPUNodeExclusivityAcrossParentsAndNamespaces(t *testing.T) {
 		for _, namespace := range []string{"first", "second"} {
 			ws := &v1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Labels: map[string]string{v1beta1.WorkspaceCreatedByInferenceSetLabel: parent}}}
 			pod := &corev1.PodTemplateSpec{}
-			applyCPUDedicatedPlacement(ws, &pod.Spec, true)
+			applyExclusivePlacement(ws, &pod.Spec, iaccel.ForType(accelerator.TypeCPU))
 			require.Len(t, pod.Spec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution, 1)
 			term := pod.Spec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0]
 			require.Equal(t, corev1.LabelHostname, term.TopologyKey)
@@ -2797,8 +2818,310 @@ func TestCPUNodeExclusivityAcrossParentsAndNamespaces(t *testing.T) {
 			require.True(t, nsSelector.Matches(labels.Set{"kubernetes.io/metadata.name": "other-namespace"}))
 			selector, err := metav1.LabelSelectorAsSelector(term.LabelSelector)
 			require.NoError(t, err)
-			require.True(t, selector.Matches(labels.Set{cpuInferenceWorkloadLabel: "true", v1beta1.WorkspaceCreatedByInferenceSetLabel: "different-parent"}))
-			require.False(t, selector.Matches(labels.Set{cpuInferenceWorkloadLabel: "false"}))
+			require.True(t, selector.Matches(labels.Set{acceleratorcpu.LabelExclusiveWorkload: "true", v1beta1.WorkspaceCreatedByInferenceSetLabel: "different-parent"}))
+			require.False(t, selector.Matches(labels.Set{acceleratorcpu.LabelExclusiveWorkload: "false"}))
 		}
+	}
+}
+
+// TestDeepSeekV41FlashDSparkCommandOnH100 builds the vLLM command KAITO renders
+// for DeepSeek-V4.1-Flash-1017 with speculative decoding enabled on an 8x H100
+// node and checks it matches the configuration validated there.
+func TestDeepSeekV41FlashDSparkCommandOnH100(t *testing.T) {
+	m, err := catalog.GetModelByNameWithToken(context.Background(), "deepseek-ai/DeepSeek-V4.1-Flash-1017", "")
+	if err != nil {
+		t.Fatalf("resolve model: %v", err)
+	}
+	gpuConfig := &sku.GPUConfig{SKU: "Standard_ND96isr_H100_v5", GPUCount: 8, GPUMem: resource.MustParse("640Gi"), GPUModel: "NVIDIA H100"}
+
+	for _, tc := range []struct {
+		name       string
+		annotation string
+		wantFlags  []string
+		denyFlags  []string
+	}{
+		{
+			name:       "enabled",
+			annotation: "true",
+			wantFlags: []string{
+				`--speculative-config='{"draft_sample_method":"probabilistic","enable_adaptive_verification":true,"method":"dspark","num_speculative_tokens":5,"rejection_sample_method":"block"}'`,
+				"--max-num-batched-tokens=4096",
+				"--max-num-seqs=256",
+				"--max-cudagraph-capture-size=1024",
+				"--gpu-memory-utilization=0.92",
+			},
+		},
+		{
+			name:       "disabled",
+			annotation: "false",
+			denyFlags:  []string{"--speculative-config", "--max-num-seqs", "--max-num-batched-tokens", "--max-cudagraph-capture-size"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := &v1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{
+				Name:        "dsv41",
+				Annotations: map[string]string{v1beta1.AnnotationEnableSpeculativeDecoding: tc.annotation},
+			}}
+			params := m.GetInferenceParameters().DeepCopy()
+			if _, err := applySpeculativeDecoding(ws, pkgmodel.RuntimeNameVLLM, params, nil, false, gpuConfig, 1); err != nil {
+				t.Fatalf("applySpeculativeDecoding: %v", err)
+			}
+			applyGeneratorRuntimeOverrides(params, gpuConfig)
+			cmd := params.GetInferenceCommand(pkgmodel.RuntimeContext{
+				RuntimeName: pkgmodel.RuntimeNameVLLM,
+				GPUConfig:   gpuConfig,
+				SKUNumGPUs:  gpuConfig.GPUCount,
+				NumNodes:    1,
+				MaxNumSeqs:  resolveMaxNumSeqs(ws.Name, params, gpuConfig, 1),
+				MaxModelLen: pkgmodel.MaxModelLenAuto,
+			})
+			command := strings.Join(cmd, " ")
+			for _, flag := range tc.wantFlags {
+				if !strings.Contains(command, flag) {
+					t.Errorf("command missing %s\n%s", flag, command)
+				}
+			}
+			for _, flag := range tc.denyFlags {
+				if strings.Contains(command, flag) {
+					t.Errorf("command unexpectedly contains %s\n%s", flag, command)
+				}
+			}
+		})
+	}
+}
+
+func TestDeepSeekV41FlashDSparkEngramOffloadOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		offload  bool
+		decision SpecDecoDecision
+	}{
+		{"disabled", false, SpecDecoSkippedLowGPUMemory},
+		{"enabled", true, SpecDecoInjected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := &v1beta1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "dsv41", Namespace: "default",
+					Annotations: map[string]string{v1beta1.AnnotationEnableSpeculativeDecoding: "true"},
+				},
+				Inference: &v1beta1.InferenceSpec{Config: "engram-config"},
+			}
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: ws.Inference.Config, Namespace: ws.Namespace},
+				Data: map[string]string{
+					pkgmodel.ConfigfileNameVLLM: fmt.Sprintf("vllm:\n  engram-config: '{\"cpu_offload\":%t}'\n", tc.offload),
+				},
+			}
+			kubeClient := fake.NewClientBuilder().WithObjects(cm).Build()
+			m, err := catalog.GetModelByName(t.Context(), "deepseek-ai/DeepSeek-V4.1-Flash-1017", ws.Inference.Config, "", ws.Namespace, kubeClient)
+			require.NoError(t, err)
+			params := m.GetInferenceParameters()
+			gpuConfig := &sku.GPUConfig{GPUCount: 8, GPUMem: resource.MustParse("640Gi"), GPUModel: "NVIDIA H100"}
+			decision, err := applySpeculativeDecoding(ws, pkgmodel.RuntimeNameVLLM, params, nil, false, gpuConfig, 1)
+			require.NoError(t, err)
+			assert.Equal(t, tc.decision, decision)
+			_, injected := params.VLLM.ModelRunParams["speculative-config"]
+			assert.Equal(t, tc.offload, injected)
+		})
+	}
+}
+
+func TestDeepSeekV41FlashDSparkRuntimeConfigOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		config       string
+		wantAdaptive bool
+		wantMode     string
+	}{
+		{"default", "vllm: {}\n", true, "FULL_DECODE_ONLY"},
+		{"pipeline parallel override", "vllm:\n  pipeline-parallel-size: 2\n", false, "FULL_DECODE_ONLY"},
+		{"eager execution", "vllm:\n  enforce-eager: true\n", false, "FULL_DECODE_ONLY"},
+		{"no graphs", "vllm:\n  compilation-config.cudagraph_mode: NONE\n", false, "NONE"},
+		{"piecewise graphs", "vllm:\n  compilation-config.cudagraph_mode: PIECEWISE\n", false, "PIECEWISE"},
+		{"JSON graph config", "vllm:\n  compilation-config: '{\"cudagraph_mode\":\"NONE\"}'\n", false, "NONE"},
+		{"full graphs", "vllm:\n  compilation-config.cudagraph_mode: FULL\n", true, "FULL"},
+		{"full decode graphs", "vllm:\n  compilation-config.cudagraph_mode: FULL_DECODE_ONLY\n", true, "FULL_DECODE_ONLY"},
+		{"mixed full graphs", "vllm:\n  compilation-config.cudagraph_mode: FULL_AND_PIECEWISE\n", true, "FULL_AND_PIECEWISE"},
+		{"numeric JSON graph mode", "vllm:\n  compilation-config: '{\"cudagraph_mode\":0}'\n", false, "NONE"},
+		{"dotted graph mode wins", "vllm:\n  compilation-config: '{\"cudagraph_mode\":\"NONE\"}'\n  compilation-config.cudagraph_mode: FULL\n", true, "FULL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := &v1beta1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "dsv41", Namespace: "default",
+					Annotations: map[string]string{v1beta1.AnnotationEnableSpeculativeDecoding: "true"},
+				},
+				Inference: &v1beta1.InferenceSpec{Config: "runtime-config"},
+			}
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: ws.Inference.Config, Namespace: ws.Namespace},
+				Data:       map[string]string{pkgmodel.ConfigfileNameVLLM: tc.config},
+			}
+			kubeClient := fake.NewClientBuilder().WithObjects(cm).Build()
+			m, err := catalog.GetModelByName(t.Context(), "deepseek-ai/DeepSeek-V4.1-Flash-1017", ws.Inference.Config, "", ws.Namespace, kubeClient)
+			require.NoError(t, err)
+			userConfig, err := loadUserSpeculativeConfig(t.Context(), kubeClient, ws)
+			require.NoError(t, err)
+			params := m.GetInferenceParameters()
+			shared := params.SpeculativeDecoding
+			gpuConfig := &sku.GPUConfig{GPUCount: 8, GPUMem: resource.MustParse("640Gi"), GPUModel: "NVIDIA H100"}
+			decision, err := applySpeculativeDecoding(ws, pkgmodel.RuntimeNameVLLM, params, userConfig, false, gpuConfig, 1)
+			require.NoError(t, err)
+			assert.Equal(t, SpecDecoInjected, decision)
+			assert.Equal(t, tc.wantAdaptive, strings.Contains(params.VLLM.ModelRunParams["speculative-config"], `"enable_adaptive_verification":true`))
+			assert.True(t, shared.DSpark.EnableAdaptiveVerification, "the shared preset must not be mutated")
+			applyGeneratorRuntimeOverrides(params, gpuConfig)
+			assert.Equal(t, tc.wantMode, params.VLLM.ModelRunParams["compilation-config.cudagraph_mode"])
+			command := strings.Join(params.GetInferenceCommand(pkgmodel.RuntimeContext{
+				RuntimeName: pkgmodel.RuntimeNameVLLM,
+				GPUConfig:   gpuConfig,
+				SKUNumGPUs:  gpuConfig.GPUCount,
+				NumNodes:    1,
+				MaxModelLen: pkgmodel.MaxModelLenAuto,
+			}), " ")
+			assert.Contains(t, command, "--compilation-config.cudagraph_mode="+tc.wantMode)
+			var after corev1.ConfigMap
+			require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(cm), &after))
+			assert.Equal(t, cm.Data, after.Data, "the user's settings must not be rewritten")
+		})
+	}
+}
+
+// TestGLM53RuntimeOverrides checks that the catalog's GLM-5.3 preset picks up
+// its H100 memory utilization and graph mode for FlashMLA's sparse decode
+// scratch, and that explicit inference config values still win.
+func TestGLM53RuntimeOverrides(t *testing.T) {
+	m, err := catalog.GetModelByNameWithToken(context.Background(), "zai-org/GLM-5.3", "")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		gpuModel  string
+		override  string
+		want      string
+		wantGraph string
+	}{
+		{gpuModel: "NVIDIA-H100-80GB-HBM3", want: "0.90", wantGraph: "FULL_DECODE_ONLY"},
+		{gpuModel: "NVIDIA H100", override: "0.8", want: "0.8", wantGraph: "FULL_DECODE_ONLY"},
+		{gpuModel: "NVIDIA A100", want: "0.92"},
+	} {
+		params := m.GetInferenceParameters()
+		if tc.override != "" {
+			params.VLLM.ModelRunParams["gpu-memory-utilization"] = tc.override
+		}
+		applyGeneratorRuntimeOverrides(params, &sku.GPUConfig{GPUCount: 8, GPUMem: resource.MustParse("640Gi"), GPUModel: tc.gpuModel})
+		assert.Equal(t, tc.want, params.VLLM.ModelRunParams["gpu-memory-utilization"], tc.gpuModel)
+		assert.Equal(t, tc.wantGraph, params.VLLM.ModelRunParams["compilation-config.cudagraph_mode"], tc.gpuModel)
+	}
+}
+
+func TestDeepSeekV41FlashDSparkGPUMemoryUtilizationOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		override   string
+		wantValue  string
+		wantDSpark bool
+	}{
+		{"default", "", "0.92", true},
+		{"below threshold", "0.70", "0.7", false},
+		{"quoted override", "'0.70'", "0.7", false},
+		{"above threshold", "0.72", "0.72", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := "vllm: {}\n"
+			if tc.override != "" {
+				config = fmt.Sprintf("vllm:\n  gpu-memory-utilization: %s\n", tc.override)
+			}
+			ws := &v1beta1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "dsv41", Namespace: "default",
+					Annotations: map[string]string{v1beta1.AnnotationEnableSpeculativeDecoding: "true"},
+				},
+				Inference: &v1beta1.InferenceSpec{Config: "memory-config"},
+			}
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: ws.Inference.Config, Namespace: ws.Namespace},
+				Data:       map[string]string{pkgmodel.ConfigfileNameVLLM: config},
+			}
+			kubeClient := fake.NewClientBuilder().WithObjects(cm).Build()
+			m, err := catalog.GetModelByName(t.Context(), "deepseek-ai/DeepSeek-V4.1-Flash-1017", ws.Inference.Config, "", ws.Namespace, kubeClient)
+			require.NoError(t, err)
+			params := m.GetInferenceParameters()
+			gpuConfig := &sku.GPUConfig{GPUCount: 8, GPUMem: resource.MustParse("640Gi"), GPUModel: "NVIDIA H100"}
+			decision, err := applySpeculativeDecoding(ws, pkgmodel.RuntimeNameVLLM, params, nil, false, gpuConfig, 1)
+			require.NoError(t, err)
+			if tc.wantDSpark {
+				assert.Equal(t, SpecDecoInjected, decision)
+			} else {
+				assert.Equal(t, SpecDecoSkippedLowGPUMemory, decision)
+			}
+			_, injected := params.VLLM.ModelRunParams["speculative-config"]
+			assert.Equal(t, tc.wantDSpark, injected)
+			applyGeneratorRuntimeOverrides(params, gpuConfig)
+			assert.Equal(t, tc.wantValue, params.VLLM.ModelRunParams["gpu-memory-utilization"])
+		})
+	}
+}
+
+// TestDeepSeekV4FlashDSparkCommandGatedByGPUMemory checks the vLLM command KAITO
+// renders for DeepSeek-V4-Flash-0731 with speculative decoding enabled: on
+// Standard_NC80adis_H100_v5 the weights leave too little GPU memory, so DSpark
+// is not injected; on an 8x H100 node it is, with the recipe's config.
+func TestDeepSeekV4FlashDSparkCommandGatedByGPUMemory(t *testing.T) {
+	m, err := catalog.GetModelByNameWithToken(context.Background(), "deepseek-ai/DeepSeek-V4-Flash-0731", "")
+	if err != nil {
+		t.Fatalf("resolve model: %v", err)
+	}
+	specConfig := `--speculative-config='{"draft_sample_method":"probabilistic","method":"dspark","num_speculative_tokens":7}'`
+	for _, tc := range []struct {
+		name      string
+		gpuConfig *sku.GPUConfig
+		enabled   bool
+		wantSpec  bool
+	}{
+		{
+			name:      "NC80adis enabled: gated off",
+			gpuConfig: &sku.GPUConfig{SKU: "Standard_NC80adis_H100_v5", GPUCount: 2, GPUMem: resource.MustParse("188Gi"), GPUModel: "NVIDIA H100"},
+			enabled:   true,
+		},
+		{
+			name:      "8x H100 enabled: injected",
+			gpuConfig: &sku.GPUConfig{SKU: "Standard_ND96isr_H100_v5", GPUCount: 8, GPUMem: resource.MustParse("640Gi"), GPUModel: "NVIDIA H100"},
+			enabled:   true,
+			wantSpec:  true,
+		},
+		{
+			name:      "8x H100 disabled",
+			gpuConfig: &sku.GPUConfig{SKU: "Standard_ND96isr_H100_v5", GPUCount: 8, GPUMem: resource.MustParse("640Gi"), GPUModel: "NVIDIA H100"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := &v1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{
+				Name:        "dsv4",
+				Annotations: map[string]string{v1beta1.AnnotationEnableSpeculativeDecoding: strconv.FormatBool(tc.enabled)},
+			}}
+			params := m.GetInferenceParameters().DeepCopy()
+			if _, err := applySpeculativeDecoding(ws, pkgmodel.RuntimeNameVLLM, params, nil, false, tc.gpuConfig, 1); err != nil {
+				t.Fatalf("applySpeculativeDecoding: %v", err)
+			}
+			applyGeneratorRuntimeOverrides(params, tc.gpuConfig)
+			command := strings.Join(params.GetInferenceCommand(pkgmodel.RuntimeContext{
+				RuntimeName: pkgmodel.RuntimeNameVLLM,
+				GPUConfig:   tc.gpuConfig,
+				SKUNumGPUs:  tc.gpuConfig.GPUCount,
+				NumNodes:    1,
+				MaxModelLen: pkgmodel.MaxModelLenAuto,
+			}), " ")
+			if got := strings.Contains(command, specConfig); got != tc.wantSpec {
+				t.Errorf("command contains %s = %v, want %v\n%s", specConfig, got, tc.wantSpec, command)
+			}
+			for _, flag := range []string{"--max-num-batched-tokens", "--max-num-seqs"} {
+				if strings.Contains(command, flag) {
+					t.Errorf("command sets %s; DeepSeek-V4-Flash uses vLLM's default\n%s", flag, command)
+				}
+			}
+			if !tc.wantSpec && strings.Contains(command, "--speculative-config") {
+				t.Errorf("speculative-config injected:\n%s", command)
+			}
+		})
 	}
 }

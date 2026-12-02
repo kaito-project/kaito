@@ -28,8 +28,8 @@ import (
 
 	"gopkg.in/yaml.v2"
 
+	"github.com/kaito-project/kaito/pkg/accelerator/nvidia"
 	"github.com/kaito-project/kaito/pkg/model"
-	"github.com/kaito-project/kaito/pkg/sku"
 )
 
 const (
@@ -37,6 +37,7 @@ const (
 	DefaultModelTokenLimit           = 2048
 	HuggingFaceWebsite               = "https://huggingface.co"
 	SpeculativeDecodingMethodMTP     = "mtp"
+	SpeculativeDecodingMethodDSpark  = "dspark"
 	mtpSpeculativeDecodingTokenCount = 1
 	defaultGPUMemoryUtilization      = "0.92"
 )
@@ -74,6 +75,41 @@ func mtpSpecDecoEntryWithModel(userFacing, draftModel string) specDecoEntry {
 			},
 		},
 	}
+}
+
+// dsparkSpecDecoEntry returns a DSpark entry. DSpark's draft block size and
+// sampling methods are trained with each checkpoint, so every preset passes
+// the configuration from its own vLLM recipe (see dsparkDeepSeekV41Flash).
+// engineArgs are the scheduler limits the preset needs alongside it.
+func dsparkSpecDecoEntry(userFacing string, dspark model.DSparkConfig, engineArgs map[string]string) specDecoEntry {
+	return specDecoEntry{
+		UserFacing: userFacing,
+		Config: &model.SpeculativeDecodingConfig{
+			Method:     SpeculativeDecodingMethodDSpark,
+			DSpark:     &dspark,
+			EngineArgs: engineArgs,
+		},
+	}
+}
+
+// dsparkDeepSeekV41Flash is the DeepSeek-V4.1-Flash recipe's DSpark config
+// for NVIDIA GPUs: the trained 5-token draft block, probabilistic drafting,
+// block rejection sampling and adaptive verification.
+// source: https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash?features=spec_decoding
+var dsparkDeepSeekV41Flash = model.DSparkConfig{
+	NumSpeculativeTokens:       5,
+	DraftSampleMethod:          "probabilistic",
+	RejectionSampleMethod:      "block",
+	EnableAdaptiveVerification: true,
+}
+
+// dsparkDeepSeekV4Flash is the DeepSeek-V4-Flash recipe's DSpark config for
+// the 0731 checkpoint on NVIDIA GPUs: a 7-token draft block with probabilistic
+// drafting.
+// source: https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4-Flash
+var dsparkDeepSeekV4Flash = model.DSparkConfig{
+	NumSpeculativeTokens: 7,
+	DraftSampleMethod:    "probabilistic",
 }
 
 var (
@@ -332,6 +368,15 @@ var (
 		"DeepseekV41ForCausalLM": `'{"cpu_offload":true}'`,
 	}
 
+	// cpuOffloadedWeightSizePrefixMap records, by model name prefix, how much of
+	// the checkpoint the Engram CPU offload above keeps in host memory, so memory
+	// estimators count only GPU-resident weights.
+	cpuOffloadedWeightSizePrefixMap = map[string]string{
+		// Two Engram tables of 196.6B FP8 entries, 183.1 GiB on disk.
+		// source: https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash (Memory)
+		"deepseek-v4.1-flash": "183.1Gi",
+	}
+
 	// vllmKVCacheDtypeArchMap maps model architectures to their required vLLM
 	// kv-cache-dtype. Some architectures only support a specific KV cache format
 	// and assert at engine init otherwise.
@@ -410,60 +455,90 @@ var (
 	// fallback; this map is only the source of truth for per-preset tuning.
 	// Keys follow the same convention as catalogOverrides.
 	speculativeDecodingByPreset = map[string]specDecoEntry{
-		"deepseek-ai/deepseek-r1-0528":     mtpSpecDecoEntry("deepseek-r1-0528"),
-		"deepseek-ai/deepseek-v3-0324":     mtpSpecDecoEntry("deepseek-v3-0324"),
-		"deepseek-ai/deepseek-v3.2":        mtpSpecDecoEntry("deepseek-ai/DeepSeek-V3.2"),
-		"zai-org/glm-5.2-fp8":              mtpSpecDecoEntry("zai-org/GLM-5.2-FP8"),
-		"nvidia/deepseek-v4-flash-nvfp4":   mtpSpecDecoEntry("nvidia/DeepSeek-V4-Flash-NVFP4"),
-		"xiaomimimo/mimo-7b-base":          mtpSpecDecoEntry("XiaomiMiMo/MiMo-7B-Base"),
-		"qwen/qwen3.5-2b":                  mtpSpecDecoEntry("Qwen/Qwen3.5-2B"),
-		"qwen/qwen3.5-4b":                  mtpSpecDecoEntry("Qwen/Qwen3.5-4B"),
-		"qwen/qwen3.5-9b":                  mtpSpecDecoEntry("Qwen/Qwen3.5-9B"),
-		"qwen/qwen3.5-122b-a10b-gptq-int4": mtpSpecDecoEntry("Qwen/Qwen3.5-122B-A10B-GPTQ-Int4"),
-		"qwen/qwen3.5-122b-a10b":           mtpSpecDecoEntry("Qwen/Qwen3.5-122B-A10B"),
-		"qwen/qwen3.6-35b-a3b-fp8":         mtpSpecDecoEntry("Qwen/Qwen3.6-35B-A3B-FP8"),
-		"qwen/qwen3.6-35b-a3b":             mtpSpecDecoEntry("Qwen/Qwen3.6-35B-A3B"),
-		"qwen/qwen3.6-27b":                 mtpSpecDecoEntry("Qwen/Qwen3.6-27B"),
-		"qwen/qwen3.5-397b-a17b-gptq-int4": mtpSpecDecoEntry("Qwen/Qwen3.5-397B-A17B-GPTQ-Int4"),
+		"deepseek-ai/deepseek-r1-0528":       mtpSpecDecoEntry("deepseek-r1-0528"),
+		"deepseek-ai/deepseek-v3-0324":       mtpSpecDecoEntry("deepseek-v3-0324"),
+		"deepseek-ai/deepseek-v3.2":          mtpSpecDecoEntry("deepseek-ai/DeepSeek-V3.2"),
+		"zai-org/glm-5.2-fp8":                mtpSpecDecoEntry("zai-org/GLM-5.2-FP8"),
+		"nvidia/deepseek-v4-flash-nvfp4":     mtpSpecDecoEntry("nvidia/DeepSeek-V4-Flash-NVFP4"),
+		"xiaomimimo/mimo-7b-base":            mtpSpecDecoEntry("XiaomiMiMo/MiMo-7B-Base"),
+		"qwen/qwen3.5-2b":                    mtpSpecDecoEntry("Qwen/Qwen3.5-2B"),
+		"qwen/qwen3.5-4b":                    mtpSpecDecoEntry("Qwen/Qwen3.5-4B"),
+		"qwen/qwen3.5-9b":                    mtpSpecDecoEntry("Qwen/Qwen3.5-9B"),
+		"qwen/qwen3.5-122b-a10b-gptq-int4":   mtpSpecDecoEntry("Qwen/Qwen3.5-122B-A10B-GPTQ-Int4"),
+		"qwen/qwen3.5-122b-a10b":             mtpSpecDecoEntry("Qwen/Qwen3.5-122B-A10B"),
+		"qwen/qwen3.6-35b-a3b-fp8":           mtpSpecDecoEntry("Qwen/Qwen3.6-35B-A3B-FP8"),
+		"qwen/qwen3.6-35b-a3b":               mtpSpecDecoEntry("Qwen/Qwen3.6-35B-A3B"),
+		"qwen/qwen3.6-27b":                   mtpSpecDecoEntry("Qwen/Qwen3.6-27B"),
+		"qwen/qwen3.5-397b-a17b-gptq-int4":   mtpSpecDecoEntry("Qwen/Qwen3.5-397B-A17B-GPTQ-Int4"),
+		"deepseek-ai/deepseek-v4-flash-0731": dsparkSpecDecoEntry("deepseek-ai/DeepSeek-V4-Flash-0731", dsparkDeepSeekV4Flash, nil),
+		// Validated on 8x H100 80GB (TP8, vLLM 0.30.0). The recipe's H100 row
+		// caps batched tokens at 4096 to fit the sparse-attention indexer
+		// buffer; at that budget vLLM's default 1024 sequences x 5 draft slots
+		// overrun DSpark's input buffer in the startup profiling run, and
+		// adaptive verification's startup profiling above 256 sequences leaves
+		// no room for KV cache. These caps are conservative on larger GPUs.
+		"deepseek-ai/deepseek-v4.1-flash-1017": dsparkSpecDecoEntry("deepseek-ai/DeepSeek-V4.1-Flash-1017", dsparkDeepSeekV41Flash, map[string]string{
+			"max-num-batched-tokens":     "4096",
+			"max-num-seqs":               "256",
+			"max-cudagraph-capture-size": "1024",
+		}),
 	}
 
 	// maxNumSeqsTargets lists architecture/GPU pairs whose Mamba-cache-block
 	// ceilings should be estimated. The estimator only emits an override when
 	// the calculated ceiling is below vLLM's default.
 	maxNumSeqsTargets = map[architectureGPUKey]struct{}{
-		{architecture: "Qwen3_5ForConditionalGeneration", gpuModel: "NVIDIA H100"}:    {},
-		{architecture: "Qwen3_5MoeForConditionalGeneration", gpuModel: "NVIDIA H100"}: {},
+		{architecture: "Qwen3_5ForConditionalGeneration", gpuModel: nvidia.GPUModelH100}:    {},
+		{architecture: "Qwen3_5MoeForConditionalGeneration", gpuModel: nvidia.GPUModelH100}: {},
 	}
 
-	// gpuMemoryUtilizationByGPUModel reserves additional runtime headroom on
-	// tight-VRAM GPUs.
-	gpuMemoryUtilizationByGPUModel = map[string]string{
-		"NVIDIA A10": "0.82",
+	// gpuMemoryUtilizationByModelAndGPU overrides the GPU default for exact
+	// model names.
+	gpuMemoryUtilizationByModelAndGPU = map[modelGPUKey]string{
+		// vLLM does not reserve FlashMLA's sparse decode scratch, which
+		// GLM-5.3 allocates per mixed prefill/decode step (2 GiB on 2x8 H100 80 GB,
+		// TP8 x PP2). At 0.92 under 2 GiB is left free and the engine dies under
+		// load; 0.90 is only enough together with FULL_DECODE_ONLY below.
+		{modelName: "glm-5.3", gpuModel: nvidia.GPUModelH100}: "0.90",
 	}
 
 	// cudagraphModeByModelAndGPU overrides vLLM's default graph mode for known
-	// incompatibilities using model name prefixes. An empty GPU model applies to
-	// every GPU; the longest matching prefix wins within each GPU scope.
+	// incompatibilities using exact model names. An empty GPU model applies to
+	// every GPU; a GPU-specific entry wins over it.
 	cudagraphModeByModelAndGPU = map[modelGPUKey]string{
-		{modelName: "nvidia-nemotron-nano-9b-v2", gpuModel: "NVIDIA A10"}:     "FULL_DECODE_ONLY",
-		{modelName: "nvidia-nemotron-3-nano-4b-bf16", gpuModel: "NVIDIA A10"}: "FULL_DECODE_ONLY",
-		{modelName: "deepseek-v4-flash-0731"}:                                 "NONE",
-		{modelName: "deepseek-v4.1-flash", gpuModel: "NVIDIA H100"}:           "FULL_DECODE_ONLY",
+		{modelName: "nvidia-nemotron-nano-9b-v2", gpuModel: nvidia.GPUModelA10}:     "FULL_DECODE_ONLY",
+		{modelName: "nvidia-nemotron-3-nano-4b-bf16", gpuModel: nvidia.GPUModelA10}: "FULL_DECODE_ONLY",
+		{modelName: "deepseek-v4-flash-0731"}:                                       "NONE",
+		{modelName: "deepseek-v4.1-flash-1017", gpuModel: nvidia.GPUModelH100}:      "FULL_DECODE_ONLY",
+		// With mixed prefill/decode batches running eagerly, GLM-5.3's FlashMLA
+		// sparse decode scratch fits at 0.90 utilization; with piecewise graphs
+		// it does not (validated on 2x8 H100 80 GB, vLLM 0.32.0).
+		{modelName: "glm-5.3", gpuModel: nvidia.GPUModelH100}: "FULL_DECODE_ONLY",
 	}
 
 	// linearBackendByModelAndGPU overrides vLLM's default linear backend.
 	linearBackendByModelAndGPU = map[modelGPUKey]string{
-		{modelName: "mistral-medium-3.5-128b", gpuModel: "NVIDIA A100"}: "marlin",
+		{modelName: "mistral-medium-3.5-128b", gpuModel: nvidia.GPUModelA100}: "marlin",
 	}
 
 	// indexerKVDtypeByArchitectureAndGPU configures Qwen's sparse-attention
 	// indexer. Hopper supports FP8; Ampere must use BF16.
 	// source: https://recipes.vllm.ai/Qwen/Qwen3.8-Flash-Next
 	indexerKVDtypeByArchitectureAndGPU = map[architectureGPUKey]string{
-		{architecture: "Qwen4ExpForCausalLM", gpuModel: "NVIDIA H100"}:              "fp8",
-		{architecture: "Qwen4ExpForConditionalGeneration", gpuModel: "NVIDIA H100"}: "fp8",
-		{architecture: "Qwen4ExpForCausalLM", gpuModel: "NVIDIA A100"}:              "bf16",
-		{architecture: "Qwen4ExpForConditionalGeneration", gpuModel: "NVIDIA A100"}: "bf16",
+		{architecture: "Qwen4ExpForCausalLM", gpuModel: nvidia.GPUModelH100}:              "fp8",
+		{architecture: "Qwen4ExpForConditionalGeneration", gpuModel: nvidia.GPUModelH100}: "fp8",
+		{architecture: "Qwen4ExpForCausalLM", gpuModel: nvidia.GPUModelA100}:              "bf16",
+		{architecture: "Qwen4ExpForConditionalGeneration", gpuModel: nvidia.GPUModelA100}: "bf16",
+	}
+
+	// engramConfigByArchitectureAndGPU sets a GPU-specific vLLM Engram
+	// configuration, replacing any architecture-level value from
+	// vllmEngramConfigArchMap. Ampere cannot run Qwen4Exp's pinned-host FP8 PLE
+	// lookup kernel, so keep the PLE table resident on-device.
+	// source: https://github.com/vllm-project/vllm/blob/v0.32.0/docs/features/engram.md
+	engramConfigByArchitectureAndGPU = map[architectureGPUKey]string{
+		{architecture: "Qwen4ExpForCausalLM", gpuModel: nvidia.GPUModelA100}:              `'{"cpu_offload":false}'`,
+		{architecture: "Qwen4ExpForConditionalGeneration", gpuModel: nvidia.GPUModelA100}: `'{"cpu_offload":false}'`,
 	}
 )
 
@@ -482,26 +557,29 @@ func SupportsMaxNumSeqsEstimate(architectures []string, gpuModel string) bool {
 }
 
 // ResolveGPUMemoryUtilization returns the vLLM GPU memory utilization for the
-// target GPU.
-func ResolveGPUMemoryUtilization(gpuModel string) string {
-	if utilization, ok := gpuMemoryUtilizationByGPUModel[sku.CanonicalGPUModel(gpuModel)]; ok {
+// model on the target GPU, falling back to the GPU default.
+func ResolveGPUMemoryUtilization(modelName, gpuModel string) string {
+	canonicalGPUModel := nvidia.CanonicalGPUModel(gpuModel)
+	if utilization, ok := gpuMemoryUtilizationByModelAndGPU[modelGPUKey{
+		modelName: modelName,
+		gpuModel:  canonicalGPUModel,
+	}]; ok {
+		return utilization
+	}
+	if utilization, ok := nvidia.GPUMemoryUtilization(canonicalGPUModel); ok {
 		return utilization
 	}
 	return defaultGPUMemoryUtilization
 }
 
-// ResolveCUDAGraphMode uses the longest model name prefix for the target GPU,
-// falling back to prefixes that apply to every GPU.
+// ResolveCUDAGraphMode returns the graph mode for the exact model name on the
+// target GPU, falling back to the model's entry for every GPU.
 func ResolveCUDAGraphMode(modelName, gpuModel string) (string, bool) {
-	canonicalGPUModel := sku.CanonicalGPUModel(gpuModel)
-	for _, targetGPUModel := range []string{canonicalGPUModel, ""} {
-		prefixes := make(map[string]string)
-		for key, mode := range cudagraphModeByModelAndGPU {
-			if key.gpuModel == targetGPUModel {
-				prefixes[key.modelName] = mode
-			}
-		}
-		if mode, ok := longestPrefixMatch(modelName, prefixes); ok {
+	for _, targetGPUModel := range []string{nvidia.CanonicalGPUModel(gpuModel), ""} {
+		if mode, ok := cudagraphModeByModelAndGPU[modelGPUKey{
+			modelName: modelName,
+			gpuModel:  targetGPUModel,
+		}]; ok {
 			return mode, true
 		}
 	}
@@ -512,7 +590,7 @@ func ResolveCUDAGraphMode(modelName, gpuModel string) (string, bool) {
 func ResolveLinearBackend(modelName, gpuModel string) (string, bool) {
 	backend, ok := linearBackendByModelAndGPU[modelGPUKey{
 		modelName: modelName,
-		gpuModel:  sku.CanonicalGPUModel(gpuModel),
+		gpuModel:  nvidia.CanonicalGPUModel(gpuModel),
 	}]
 	return backend, ok
 }
@@ -520,13 +598,28 @@ func ResolveLinearBackend(modelName, gpuModel string) (string, bool) {
 // ResolveIndexerKVDtype returns the sparse-attention indexer dtype for a model's
 // architecture and target GPU.
 func ResolveIndexerKVDtype(architectures []string, gpuModel string) (string, bool) {
-	canonicalGPUModel := sku.CanonicalGPUModel(gpuModel)
+	canonicalGPUModel := nvidia.CanonicalGPUModel(gpuModel)
 	for _, architecture := range architectures {
 		if dtype, ok := indexerKVDtypeByArchitectureAndGPU[architectureGPUKey{
 			architecture: architecture,
 			gpuModel:     canonicalGPUModel,
 		}]; ok {
 			return dtype, true
+		}
+	}
+	return "", false
+}
+
+// ResolveEngramConfig returns the vLLM Engram configuration for a model's
+// architecture and target GPU.
+func ResolveEngramConfig(architectures []string, gpuModel string) (string, bool) {
+	canonicalGPUModel := nvidia.CanonicalGPUModel(gpuModel)
+	for _, architecture := range architectures {
+		if config, ok := engramConfigByArchitectureAndGPU[architectureGPUKey{
+			architecture: architecture,
+			gpuModel:     canonicalGPUModel,
+		}]; ok {
+			return config, true
 		}
 	}
 	return "", false
@@ -1146,6 +1239,9 @@ func (g *Generator) applyFamilyRunParams() {
 	for _, arch := range g.Param.Metadata.Architectures {
 		if config, ok := vllmEngramConfigArchMap[arch]; ok {
 			params["engram-config"] = config
+			if size, ok := lookupFamilyPrefix(g, cpuOffloadedWeightSizePrefixMap); ok {
+				g.Param.Metadata.CPUOffloadedWeightSize = size
+			}
 			break
 		}
 	}

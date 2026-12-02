@@ -492,8 +492,8 @@ def get_metrics():
                     load=f"{gpu.load * 100:.2f}%",
                     temperature=f"{gpu.temperature} C",
                     memory=MemoryInfo(
-                        used=f"{gpu.memoryUsed / (1024**3):.2f} GB",
-                        total=f"{gpu.memoryTotal / (1024**3):.2f} GB",
+                        used=f"{gpu.memoryUsed / 1024:.2f} GB",
+                        total=f"{gpu.memoryTotal / 1024:.2f} GB",
                     ),
                 )
                 for gpu in gpus

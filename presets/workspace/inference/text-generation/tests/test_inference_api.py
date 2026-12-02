@@ -253,8 +253,8 @@ def test_get_metrics_with_gpus(configured_app):
         name="GeForce GTX 950",
         load=0.25,  # 25%
         temperature=55,  # 55 C
-        memoryUsed=1 * (1024**3),  # 1 GB
-        memoryTotal=2 * (1024**3),  # 2 GB
+        memoryUsed=16384,  # 16 GB in MiB, as GPUtil reports
+        memoryTotal=81920,  # 80 GB in MiB
     )
 
     # Mock torch.cuda.is_available to simulate an environment with GPUs
@@ -276,8 +276,8 @@ def test_get_metrics_with_gpus(configured_app):
         assert gpu_data["name"] == "GeForce GTX 950"
         assert gpu_data["load"] == "25.00%"
         assert gpu_data["temperature"] == "55 C"
-        assert gpu_data["memory"]["used"] == "1.00 GB"
-        assert gpu_data["memory"]["total"] == "2.00 GB"
+        assert gpu_data["memory"]["used"] == "16.00 GB"
+        assert gpu_data["memory"]["total"] == "80.00 GB"
         assert (
             data["cpu_info"] is None
         )  # Assuming CPU info is not present when GPUs are available

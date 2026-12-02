@@ -227,7 +227,7 @@ func (c *RAGEngineReconciler) applyRAG(ctx context.Context, ragEngineObj *kaitov
 					return
 				}
 			}
-			if err = resources.CheckResourceStatus(deployment, c.Client, time.Duration(10)*time.Minute); err != nil {
+			if err = resources.CheckResourceStatus(ctx, deployment, c.Client, time.Duration(10)*time.Minute); err != nil {
 				return
 			}
 		} else if apierrors.IsNotFound(err) {
@@ -237,7 +237,7 @@ func (c *RAGEngineReconciler) applyRAG(ctx context.Context, ragEngineObj *kaitov
 			if err != nil {
 				return
 			}
-			if err = resources.CheckResourceStatus(workloadObj, c.Client, time.Duration(10)*time.Minute); err != nil {
+			if err = resources.CheckResourceStatus(ctx, workloadObj, c.Client, time.Duration(10)*time.Minute); err != nil {
 				return
 			}
 		}
@@ -511,7 +511,7 @@ func (c *RAGEngineReconciler) CreateNodeClaim(ctx context.Context, ragEngineObj 
 	err := retry.OnError(retry.DefaultRetry, func(err error) bool {
 		return apierrors.IsAlreadyExists(err)
 	}, func() error {
-		newNodeClaim = nodeclaim.GenerateNodeClaimManifest(nodeOSDiskSize, ragEngineObj)
+		newNodeClaim = nodeclaim.GenerateNodeClaimManifest(ctx, nodeOSDiskSize, ragEngineObj)
 		return nodeclaim.CreateNodeClaim(ctx, newNodeClaim, c.Client)
 	})
 

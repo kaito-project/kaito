@@ -27,7 +27,7 @@ on:
       - ".github/workflows/preset-model-regression-8xh100.yaml"
       - ".github/scripts/preset-regression-tests/**"
       - ".github/preset-regression-config.json"
-      - "benchmarks/gsm8k/**"
+      - "test/benchmarks/gsm8k/**"
       - "pkg/catalog/model_catalog.yaml"
   workflow_dispatch:
     inputs:
@@ -82,7 +82,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.26.10"
+  GO_VERSION: "1.26.11"
   MODEL_CATALOG_FILE: "pkg/catalog/model_catalog.yaml"
   REGRESSION_CONFIG_FILE: ".github/preset-regression-config.json"
   REGRESSION_PROFILE: "8xh100"

@@ -23,7 +23,6 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/samber/lo"
-	"gopkg.in/yaml.v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -37,21 +36,21 @@ import (
 
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
 	"github.com/kaito-project/kaito/api/v1beta1"
+	iaccel "github.com/kaito-project/kaito/internal/accelerator"
+	"github.com/kaito-project/kaito/internal/featuregates"
 	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming/registry"
-	"github.com/kaito-project/kaito/internal/k8s/nodes"
 	"github.com/kaito-project/kaito/internal/manifests"
 	"github.com/kaito-project/kaito/internal/manifests/builder"
 	"github.com/kaito-project/kaito/internal/nodeprovision"
-	"github.com/kaito-project/kaito/pkg/accelerator/nvidia"
+	"github.com/kaito-project/kaito/pkg/accelerator"
 	"github.com/kaito-project/kaito/pkg/catalog"
 	"github.com/kaito-project/kaito/pkg/catalog/hfgen"
+	"github.com/kaito-project/kaito/pkg/estimator"
 	"github.com/kaito-project/kaito/pkg/estimator/maxnumseqestimator"
-	"github.com/kaito-project/kaito/pkg/featuregates"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 	"github.com/kaito-project/kaito/pkg/sku"
-	"github.com/kaito-project/kaito/pkg/utils/consts"
 )
 
 // SpecDecoDecision tracks which branch the speculative decoding injection took.
@@ -71,7 +70,18 @@ const (
 	// was injected. Kept as a distinct decision so telemetry / events can
 	// distinguish "preset-tuned" from "universal fallback" injections.
 	SpecDecoInjectedNGramFallback
+	// SpecDecoSkippedLowGPUMemory means the speculative decoding config was not
+	// injected because the GPUs would have too little memory left after the
+	// weights; the workload runs without speculative decoding.
+	SpecDecoSkippedLowGPUMemory
 )
+
+// minDSparkKVHeadroomGiB is the estimated per-GPU memory, after weights and
+// runtime overhead, that a node needs before KAITO injects a preset's DSpark
+// config. DSpark's draft head and its KV cache come out of this memory, and on
+// tighter nodes they can shrink the context vLLM fits from hundreds of
+// thousands of tokens to a few thousand.
+const minDSparkKVHeadroomGiB = 16
 
 // PresetInferenceResult wraps the generated workload object.
 type PresetInferenceResult struct {
@@ -96,13 +106,52 @@ const (
 	// defaultCudaHomePath is the default location to install CUDA toolkit and used as
 	// CUDA_HOME.
 	defaultCudaHomePath = "/opt/kaito/cuda/129"
+
+	localNVMeStorageClass = "kaito-local-nvme-disk"
+
+	// Routing sidecar for P/D disaggregation on decode workspaces.
+	// The sidecar listens on port 5000 (manifests.PortInferenceServer) so the Service
+	// can target port 5000 uniformly across prefill and decode pods.
+	// vLLM on decode pods is moved to port 5001 (portDecodeVLLM).
+	// See: https://github.com/llm-d/llm-d-routing-sidecar
+	routingSidecarImage = "mcr.microsoft.com/oss/v2/llm-d/llm-d-routing-sidecar"
+	routingSidecarTag   = "v0.8.0"
+
+	// portDecodeVLLM is the port vLLM listens on in decode pods.
+	// The routing sidecar occupies port 5000 (manifests.PortInferenceServer), so vLLM
+	// is moved to 5001. The sidecar forwards traffic to this port.
+	portDecodeVLLM = int32(5001)
+
+	// inferenceRoleEnvName is the environment variable name used to pass the
+	// inference role (prefill/decode) to the model container in P/D disaggregated serving.
+	inferenceRoleEnvName = "KAITO_INFERENCE_ROLE"
+
+	// vllmUseFlashInferSamplerEnvName toggles vLLM's FlashInfer-based sampler.
+	// KAITO does not support FlashInfer, so it is set to "0" to keep vLLM on the
+	// Torch-native sampling path and avoid runtime JIT kernel compilation, which
+	// requires a CUDA toolchain (nvcc) that the base image does not ship.
+	vllmUseFlashInferSamplerEnvName = "VLLM_USE_FLASHINFER_SAMPLER"
+
+	// vllmUseDeepGEMMEnvName toggles vLLM's DeepGEMM FP8 kernels. vLLM 0.22.1
+	// defaults this on and reports DeepGEMM as available (it finds the vendored
+	// wrapper module), but the native FP8 GEMM backend is not present in the base
+	// image, so the FP8 warmup hard-fails with "DeepGEMM backend is not available".
+	// Set to "0" to keep FP8 models on their non-DeepGEMM kernel path.
+	vllmUseDeepGEMMEnvName = "VLLM_USE_DEEP_GEMM"
+
+	// vllmWSL2EnablePinMemoryEnvName enables pinned memory when vLLM detects WSL2.
+	vllmWSL2EnablePinMemoryEnvName = "VLLM_WSL2_ENABLE_PIN_MEMORY"
+
+	// expectedAdaptersEnvName lists the declared adapter names, comma-separated,
+	// for inference_api.py.
+	expectedAdaptersEnvName = "KAITO_EXPECTED_ADAPTERS"
 )
 
 var (
 	containerPorts = []corev1.ContainerPort{
 		{
 			Name:          "http",
-			ContainerPort: int32(consts.PortInferenceServer),
+			ContainerPort: int32(manifests.PortInferenceServer),
 		},
 	}
 
@@ -111,7 +160,7 @@ var (
 	// this endpoint, so advertising it there would be misleading.
 	vllmKVEventsContainerPort = corev1.ContainerPort{
 		Name:          "kv-events",
-		ContainerPort: int32(consts.PortKVCacheEvents),
+		ContainerPort: int32(manifests.PortKVCacheEvents),
 	}
 
 	// defaultLivenessProbe has no initial delay because the startup probe ensures
@@ -119,7 +168,7 @@ var (
 	defaultLivenessProbe = &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			HTTPGet: &corev1.HTTPGetAction{
-				Port: intstr.FromInt32(consts.PortInferenceServer),
+				Port: intstr.FromInt32(manifests.PortInferenceServer),
 				Path: ProbePath,
 			},
 		},
@@ -131,7 +180,7 @@ var (
 	defaultReadinessProbe = &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			HTTPGet: &corev1.HTTPGetAction{
-				Port: intstr.FromInt32(consts.PortInferenceServer),
+				Port: intstr.FromInt32(manifests.PortInferenceServer),
 				Path: ProbePath,
 			},
 		},
@@ -140,45 +189,23 @@ var (
 	}
 )
 
-func defaultTolerationsForTarget(isCPUInference bool) []corev1.Toleration {
-	tolerations := make([]corev1.Toleration, 0, 3)
-	if isCPUInference {
-		tolerations = append(tolerations, corev1.Toleration{
-			Effect:   corev1.TaintEffectNoSchedule,
-			Value:    consts.CPUString,
-			Key:      consts.SKUString,
-			Operator: corev1.TolerationOpEqual,
-		})
-	} else {
-		tolerations = append(tolerations,
-			corev1.Toleration{
-				Effect:   corev1.TaintEffectNoSchedule,
-				Operator: corev1.TolerationOpExists,
-				Key:      nodes.CapacityNvidiaGPU,
-			},
-			corev1.Toleration{
-				Effect:   corev1.TaintEffectNoSchedule,
-				Value:    consts.GPUString,
-				Key:      consts.SKUString,
-				Operator: corev1.TolerationOpEqual,
-			},
-		)
-	}
+func defaultTolerationsFor(driver iaccel.Driver) []corev1.Toleration {
+	tolerations := driver.Tolerations()
 
 	if sku.IsAzureCloudProvider() {
 		tolerations = append(tolerations, corev1.Toleration{
 			Effect:   corev1.TaintEffectNoSchedule,
-			Key:      consts.SpotInstanceKey,
+			Key:      manifests.SpotInstanceKey,
 			Operator: corev1.TolerationOpEqual,
-			Value:    consts.SpotInstanceValue,
+			Value:    manifests.SpotInstanceValue,
 		})
 	}
 
 	return tolerations
 }
 
-func defaultTolerations(ws *v1beta1.Workspace) []corev1.Toleration {
-	return defaultTolerationsForTarget(v1beta1.IsCPUInferenceWorkspace(ws))
+func defaultTolerations(ctx context.Context, ws *v1beta1.Workspace) []corev1.Toleration {
+	return defaultTolerationsFor(iaccel.ForWorkspace(ctx, ws))
 }
 
 func GetInferenceImageInfo(ctx context.Context, workspaceObj *v1beta1.Workspace) []corev1.LocalObjectReference {
@@ -211,7 +238,7 @@ func GenerateModelWeightsCacheVolume(ctx context.Context, workspaceObj *v1beta1.
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			StorageClassName: &consts.LocalNVMeStorageClass,
+			StorageClassName: ptr.To(localNVMeStorageClass),
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
 					// place model files in this volume
@@ -237,6 +264,14 @@ func GeneratePresetInference(ctx context.Context, workspaceObj *v1beta1.Workspac
 	if err != nil {
 		return nil, fmt.Errorf("failed to get GPU config: %w", err)
 	}
+	// getGPUConfig captures the target once for this generation: nil means CPU.
+	// Reuse it for the image, pod spec and probes instead of re-reading nodes.
+	driver := iaccel.For(gpuConfig)
+	baseImage, err := driver.InferenceBaseImage(v1beta1.GetWorkspaceRuntimeName(workspaceObj))
+	if err != nil {
+		return nil, err
+	}
+	isCPUInference := driver.Type() == accelerator.TypeCPU
 
 	// Set the target node count for the inference workload
 	numNodes := int(workspaceObj.Status.TargetNodeCount)
@@ -264,7 +299,7 @@ func GeneratePresetInference(ctx context.Context, workspaceObj *v1beta1.Workspac
 	// instead of being downloaded from HuggingFace or streamed from blob storage.
 	localModelWeightsPath := v1beta1.GetLocalWeightsPath(workspaceObj)
 
-	lmCacheConfig := &lmCacheResolvedConfig{}
+	lmCacheConfig := &lmCacheResolvedConfig{driver: driver}
 	podOpts := []builder.TypedManifestModifier[builder.WorkspaceGeneratorContext, corev1.PodSpec]{
 		GenerateInferencePodSpec(gpuConfig, numNodes, streamingModelPath, streamingLoadFormat, localModelWeightsPath, lmCacheConfig),
 		SetProvisionerNodeSelector,
@@ -285,9 +320,6 @@ func GeneratePresetInference(ctx context.Context, workspaceObj *v1beta1.Workspac
 	// For multi-node distributed inference with vLLM, we need StatefulSet to ensure pods are
 	// created with individual identities (their ordinal indexes) -
 	// https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#pod-identity
-	// getGPUConfig captures the target once for this generation: nil means CPU.
-	// Reuse it for the image, pod spec and probes instead of re-reading nodes.
-	isCPUInference := gpuConfig == nil
 	distributed := !isCPUInference && shouldUseDistributedInference(gctx, numNodes)
 	if distributed {
 		podOpts = append(podOpts, SetDistributedInferenceProbe)
@@ -335,19 +367,21 @@ func GeneratePresetInference(ctx context.Context, workspaceObj *v1beta1.Workspac
 
 	workload, err := builder.GenerateManifest(gctx, ssOpts...)
 	if err == nil {
-		if isCPUInference {
+		if exclusive := driver.ExclusiveNodeLabels(); len(exclusive) > 0 {
 			// Template labels must not alias the immutable StatefulSet selector.
-			podLabels := make(map[string]string, len(workload.Spec.Template.Labels)+1)
+			podLabels := make(map[string]string, len(workload.Spec.Template.Labels)+len(exclusive))
 			for key, value := range workload.Spec.Template.Labels {
 				podLabels[key] = value
 			}
-			podLabels[cpuInferenceWorkloadLabel] = "true"
+			for key, value := range exclusive {
+				podLabels[key] = value
+			}
 			workload.Spec.Template.Labels = podLabels
 		}
 	}
 	result := &PresetInferenceResult{
 		Workload:  workload,
-		BaseImage: getPresetInferenceBaseImage(v1beta1.GetWorkspaceRuntimeName(workspaceObj), isCPUInference),
+		BaseImage: baseImage,
 	}
 	return result, err
 }
@@ -355,23 +389,20 @@ func GeneratePresetInference(ctx context.Context, workspaceObj *v1beta1.Workspac
 // getGPUConfig resolves the inference target once per generation. A nil config with
 // no error denotes CPU; every successful GPU path returns a non-nil config.
 func getGPUConfig(ctx *builder.WorkspaceGeneratorContext) (*sku.GPUConfig, error) {
-	if v1beta1.IsCPUInferenceWorkspace(ctx.Workspace) {
-		if v1beta1.GetWorkspaceRuntimeName(ctx.Workspace) != pkgmodel.RuntimeNameVLLM {
-			return nil, fmt.Errorf("CPU preset inference supports only vllm")
-		}
+	if v1beta1.IsCPUInferenceWorkspace(ctx.Ctx, ctx.Workspace) {
 		return nil, nil
 	}
 
 	partition := ctx.Workspace.Resource.Partition
 
 	// Partition path: build GPU config from the partition spec (MIG mode).
-	if featuregates.FeatureGates[consts.FeatureFlagEnableMIG] && partition != nil &&
+	if featuregates.FeatureGates[featuregates.FeatureFlagEnableMIG] && partition != nil &&
 		partition.Mode == v1beta1.PartitionModeMIG {
 		return sku.MIGGPUConfig(partition.Profile)
 	}
 
 	// NAP is enabled - try to get GPU config from known SKU
-	if !featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] {
+	if !featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] {
 		return sku.GetGPUConfigBySKU(ctx.Workspace.Resource.InstanceType)
 	}
 
@@ -392,7 +423,7 @@ func getGPUConfig(ctx *builder.WorkspaceGeneratorContext) (*sku.GPUConfig, error
 	// Accelerator partition: rescale the node's config down to Count whole GPUs so
 	// resource requests, vLLM parallelism, and node sizing reflect the partition
 	// rather than the full node.
-	if featuregates.FeatureGates[consts.FeatureFlagEnableAccelerator] && partition != nil &&
+	if featuregates.FeatureGates[featuregates.FeatureFlagEnableAccelerator] && partition != nil &&
 		partition.Mode == v1beta1.PartitionModeAccelerator {
 		return sku.ScaleGPUConfigToCount(gpuConfig, *partition.Count)
 	}
@@ -419,7 +450,7 @@ func checkIfNVMeAvailable(ctx context.Context, gpuConfig *sku.GPUConfig, kubeCli
 
 	// Check if the required NVMe storage class exists
 	storageClass := &storagev1.StorageClass{}
-	err := kubeClient.Get(ctx, client.ObjectKey{Name: consts.LocalNVMeStorageClass}, storageClass)
+	err := kubeClient.Get(ctx, client.ObjectKey{Name: localNVMeStorageClass}, storageClass)
 	if err != nil {
 		if client.IgnoreNotFound(err) == nil {
 			return false
@@ -431,7 +462,7 @@ func checkIfNVMeAvailable(ctx context.Context, gpuConfig *sku.GPUConfig, kubeCli
 
 // getDistributedInferenceProbe returns a container probe configuration for the distributed inference workload.
 func getDistributedInferenceProbe(probeType probeType, wObj *v1beta1.Workspace, initialDelaySeconds, periodSeconds, timeoutSeconds, failureThreshold int32, vllmPort ...int32) *corev1.Probe {
-	port := consts.PortInferenceServer
+	port := manifests.PortInferenceServer
 	if len(vllmPort) > 0 && vllmPort[0] > 0 {
 		port = vllmPort[0]
 	}
@@ -468,7 +499,7 @@ func getDistributedInferenceProbe(probeType probeType, wObj *v1beta1.Workspace, 
 
 func buildStartupProbe(timeout time.Duration, port ...int32) *corev1.Probe {
 	const periodSeconds = 10
-	probePort := consts.PortInferenceServer
+	probePort := manifests.PortInferenceServer
 	if len(port) > 0 && port[0] > 0 {
 		probePort = port[0]
 	}
@@ -579,28 +610,9 @@ func GetBaseImageTag(baseImage pkgmodel.Metadata) (string, error) {
 	return baseImage.Tag, nil
 }
 
-func getPresetInferenceImageName(runtimeName pkgmodel.RuntimeName, isCPU bool) string {
-	baseImage := getPresetInferenceBaseImage(runtimeName, isCPU)
-	if baseImage.Name == "" {
-		return ""
-	}
-	return GetBaseImageName(baseImage)
-}
-
-func getPresetInferenceBaseImage(runtimeName pkgmodel.RuntimeName, isCPU bool) pkgmodel.Metadata {
-	if !isCPU {
-		return catalog.MustGet("base")
-	}
-	if runtimeName == pkgmodel.RuntimeNameVLLM {
-		return catalog.MustGet("base-cpu")
-	}
-	// Never silently select an image for an unsupported CPU runtime.
-	return pkgmodel.Metadata{}
-}
-
 // GetDesiredInferenceImageName returns the image for the declared preset target.
-func GetDesiredInferenceImageName(ws *v1beta1.Workspace) (string, error) {
-	baseImage, err := GetDesiredInferenceBaseImage(ws)
+func GetDesiredInferenceImageName(ctx context.Context, ws *v1beta1.Workspace) (string, error) {
+	baseImage, err := GetDesiredInferenceBaseImage(ctx, ws)
 	if err != nil {
 		return "", err
 	}
@@ -608,14 +620,8 @@ func GetDesiredInferenceImageName(ws *v1beta1.Workspace) (string, error) {
 }
 
 // GetDesiredInferenceBaseImage keeps image and upgrade-tag selection consistent.
-func GetDesiredInferenceBaseImage(ws *v1beta1.Workspace) (pkgmodel.Metadata, error) {
-	if !v1beta1.IsCPUInferenceWorkspace(ws) {
-		return catalog.MustGet("base"), nil
-	}
-	if v1beta1.GetWorkspaceRuntimeName(ws) != pkgmodel.RuntimeNameVLLM {
-		return pkgmodel.Metadata{}, fmt.Errorf("CPU preset inference supports only vllm")
-	}
-	return catalog.MustGet("base-cpu"), nil
+func GetDesiredInferenceBaseImage(ctx context.Context, ws *v1beta1.Workspace) (pkgmodel.Metadata, error) {
+	return iaccel.ForWorkspace(ctx, ws).InferenceBaseImage(v1beta1.GetWorkspaceRuntimeName(ws))
 }
 
 // GetBaseRuntimeVersion returns the inference engine version baked into the base
@@ -669,13 +675,16 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 		volumes, volumeMounts = configureModelWeightsVolumes(
 			streamingModelPath, localModelWeightsPath, volumes, volumeMounts)
 
-		isCPUInference := gpuConfig == nil
-		if isCPUInference && v1beta1.GetWorkspaceRuntimeName(ctx.Workspace) != pkgmodel.RuntimeNameVLLM {
-			return fmt.Errorf("CPU preset inference supports only vllm")
+		driver := iaccel.For(gpuConfig)
+		isCPUInference := driver.Type() == accelerator.TypeCPU
+		runtimeName := v1beta1.GetWorkspaceRuntimeName(ctx.Workspace)
+		baseImage, err := driver.InferenceBaseImage(runtimeName)
+		if err != nil {
+			return err
 		}
 
 		volumes, volumeMounts, cudaHome := configureCUDAToolkitVolume(
-			ctx.Model, isCPUInference, volumes, volumeMounts)
+			ctx.Model, driver, volumes, volumeMounts)
 
 		// add share memory for cross process communication
 		shmVolume, shmVolumeMount := manifests.ConfigSHMVolume()
@@ -693,41 +702,27 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 			})
 		}
 		// resource requirements
-		resourceReq := corev1.ResourceRequirements{}
-		if !isCPUInference {
-			gpuResourceName := corev1.ResourceName(nodes.CapacityNvidiaGPU)
-			// Under the "mixed" MIG strategy each profile is its own extended resource
-			// (nvidia.com/mig-<profile>). The requested profile is a workload property,
-			// so it is read from the spec. Node-detected MIG under the "single" strategy
-			// has no spec profile and keeps requesting nvidia.com/gpu.
-			if p := ctx.Workspace.Resource.Partition; p != nil && p.Mode == v1beta1.PartitionModeMIG && p.Profile != "" {
-				gpuResourceName = corev1.ResourceName(nvidia.MIGResourceName(p.Profile))
-			}
-			resourceReq = corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{
-					gpuResourceName: *resource.NewQuantity(int64(gpuConfig.GPUCount), resource.DecimalSI),
-				},
-				Limits: corev1.ResourceList{
-					gpuResourceName: *resource.NewQuantity(int64(gpuConfig.GPUCount), resource.DecimalSI),
-				},
-			}
+		skuNumGPUs := 0
+		if gpuConfig != nil {
+			skuNumGPUs = gpuConfig.GPUCount
 		}
+		resourceReq := driver.ResourceRequirements(skuNumGPUs, migProfile(ctx.Workspace))
 
 		// inference command
 		inferenceParam := ctx.Model.GetInferenceParameters().DeepCopy()
-		runtimeName := v1beta1.GetWorkspaceRuntimeName(ctx.Workspace)
 
 		// --- Speculative decoding injection ---
-		userConfigHasSpeculativeOverride := false
+		var userConfig map[string]any
 		if runtimeName == pkgmodel.RuntimeNameVLLM &&
 			ctx.Workspace.Annotations[v1beta1.AnnotationEnableSpeculativeDecoding] == "true" {
-			override, err := loadUserSpeculativeConfig(ctx.Ctx, ctx.KubeClient, ctx.Workspace)
+			config, err := loadUserSpeculativeConfig(ctx.Ctx, ctx.KubeClient, ctx.Workspace)
 			if err != nil {
 				return fmt.Errorf("speculative decoding: %w", err)
 			}
-			userConfigHasSpeculativeOverride = override
+			userConfig = config
 		}
-		_, err := applySpeculativeDecoding(ctx.Workspace, runtimeName, inferenceParam, userConfigHasSpeculativeOverride)
+		_, err = applySpeculativeDecoding(ctx.Workspace, runtimeName, inferenceParam, userConfig,
+			shouldUseDistributedInference(ctx, numNodes), gpuConfig, numNodes)
 		if err != nil {
 			return fmt.Errorf("speculative decoding: %w", err)
 		}
@@ -749,7 +744,7 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 		isSidecarNeeded := needsRoutingSidecar(ctx.Workspace)
 		var vllmPort int32
 		if isSidecarNeeded {
-			vllmPort = consts.PortDecodeVLLM
+			vllmPort = portDecodeVLLM
 		}
 
 		// Hybrid Mamba/Gated-DeltaNet models need max-num-seqs capped to the Mamba
@@ -757,10 +752,6 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 		maxNumSeqs := resolveMaxNumSeqs(ctx.Workspace.Name, inferenceParam, gpuConfig, numNodes)
 		applyGeneratorRuntimeOverrides(inferenceParam, gpuConfig)
 
-		skuNumGPUs := 0
-		if gpuConfig != nil {
-			skuNumGPUs = gpuConfig.GPUCount
-		}
 		commands := inferenceParam.GetInferenceCommand(pkgmodel.RuntimeContext{
 			RuntimeName:          runtimeName,
 			GPUConfig:            gpuConfig,
@@ -778,17 +769,16 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 				StreamingModelPath:    streamingModelPath,
 				StreamingLoadFormat:   streamingLoadFormat,
 				LocalModelWeightsPath: localModelWeightsPath,
-				TargetCPU:             isCPUInference,
+				Accelerator:           driver.Type(),
 			},
 		})
 		lmCacheConfig.runtimeName = runtimeName
 		lmCacheConfig.runParams = inferenceParam.VLLM.ModelRunParams
-		lmCacheConfig.targetCPU = isCPUInference
 
 		// Only set nodeAffinity when the user supplied selector labels.
 		// An empty MatchExpressions list is rejected by the Kubernetes API server.
 		appendRequiredNodeSelectorRequirements(spec, nodeRequirements)
-		applyCPUDedicatedPlacement(ctx.Workspace, spec, isCPUInference)
+		applyExclusivePlacement(ctx.Workspace, spec, driver)
 		spec.ImagePullSecrets = GetInferenceImageInfo(ctx.Ctx, ctx.Workspace)
 
 		// Use the model's ReadinessTimeout if specified; otherwise fall back to the
@@ -799,13 +789,14 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 		}
 
 		mainContainerEnv := buildMainContainerEnv(runtimeName, inferenceParam, gpuConfig, cudaHome, localModelWeightsPath)
+		mainContainerEnv = append(mainContainerEnv, expectedAdaptersEnv(runtimeName, inferenceParam, ctx.Workspace.Inference.Adapters)...)
 
 		ports := append([]corev1.ContainerPort(nil), containerPorts...)
 		if runtimeName == pkgmodel.RuntimeNameVLLM && !isCPUInference {
 			ports = append(ports, vllmKVEventsContainerPort)
 		}
 
-		setInferenceContainers(spec, ctx.Workspace.Name, getPresetInferenceImageName(runtimeName, isCPUInference), commands, resourceReq,
+		setInferenceContainers(spec, ctx.Workspace.Name, GetBaseImageName(baseImage), commands, resourceReq,
 			volumeMounts, mainContainerEnv, readinessTimeout, vllmPort, cudaHome, ports)
 		setVLLMGracefulShutdown(spec, runtimeName, !isCPUInference && shouldUseDistributedInference(ctx, numNodes))
 
@@ -815,16 +806,9 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 			injectRoutingSidecar(spec)
 		}
 
-		spec.Tolerations = defaultTolerationsForTarget(isCPUInference)
-		// Add MIG-specific toleration so pods can schedule onto MIG-tainted nodes
-		// if the cluster operator taints them (the NVIDIA device plugin does not by default).
-		// Only the spec-driven "mixed" path has a per-profile taint key.
-		if p := ctx.Workspace.Resource.Partition; p != nil && p.Mode == v1beta1.PartitionModeMIG && p.Profile != "" {
-			spec.Tolerations = append(spec.Tolerations, corev1.Toleration{
-				Effect:   corev1.TaintEffectNoSchedule,
-				Operator: corev1.TolerationOpExists,
-				Key:      nvidia.MIGResourceName(p.Profile),
-			})
+		spec.Tolerations = defaultTolerationsFor(driver)
+		if profile := migProfile(ctx.Workspace); profile != "" {
+			spec.Tolerations = append(spec.Tolerations, driver.PartitionTolerations(profile)...)
 		}
 		spec.Volumes = volumes
 
@@ -872,10 +856,10 @@ func configureModelWeightsVolumes(streamingModelPath, localModelWeightsPath stri
 // so the pod still starts on nodes that lack it), the install survives pod
 // recreation and is shared by all pods on the node — only nodes that lack it ever
 // pay the install.
-func configureCUDAToolkitVolume(model pkgmodel.Model, isCPUInference bool,
+func configureCUDAToolkitVolume(model pkgmodel.Model, driver iaccel.Driver,
 	volumes []corev1.Volume, volumeMounts []corev1.VolumeMount,
 ) ([]corev1.Volume, []corev1.VolumeMount, string) {
-	if isCPUInference || !model.GetInferenceParameters().RequiresCUDAToolkit() {
+	if driver.Type() != accelerator.TypeNVIDIA || !model.GetInferenceParameters().RequiresCUDAToolkit() {
 		return volumes, volumeMounts, ""
 	}
 
@@ -909,7 +893,7 @@ func buildMainContainerEnv(runtimeName pkgmodel.RuntimeName, inferenceParam *pkg
 	// runtime (the base image ships no CUDA toolchain/nvcc).
 	if runtimeName == pkgmodel.RuntimeNameVLLM {
 		env = append(env, corev1.EnvVar{
-			Name:  consts.VLLMUseFlashInferSamplerEnvName,
+			Name:  vllmUseFlashInferSamplerEnvName,
 			Value: "0",
 		})
 		// Disable vLLM's DeepGEMM FP8 kernels by default. vLLM 0.22.1 enables them
@@ -923,12 +907,12 @@ func buildMainContainerEnv(runtimeName pkgmodel.RuntimeName, inferenceParam *pkg
 			deepGEMMValue = "1"
 		}
 		env = append(env, corev1.EnvVar{
-			Name:  consts.VLLMUseDeepGEMMEnvName,
+			Name:  vllmUseDeepGEMMEnvName,
 			Value: deepGEMMValue,
 		})
 		// vLLM scans the pod hostname for "microsoft" and can falsely detect WSL2.
 		env = append(env, corev1.EnvVar{
-			Name:  consts.VLLMWSL2EnablePinMemoryEnvName,
+			Name:  vllmWSL2EnablePinMemoryEnvName,
 			Value: "1",
 		})
 		for _, arch := range inferenceParam.Architectures {
@@ -945,19 +929,6 @@ func buildMainContainerEnv(runtimeName pkgmodel.RuntimeName, inferenceParam *pkg
 				break
 			}
 		}
-		if gpuConfig != nil && strings.Contains(strings.ToLower(gpuConfig.GPUModel), "a100") {
-			for _, arch := range inferenceParam.Architectures {
-				if arch == "Qwen4ExpForCausalLM" || arch == "Qwen4ExpForConditionalGeneration" {
-					// Ampere cannot run Qwen4Exp's pinned-host FP8 PLE lookup
-					// kernel. Keep the FP8 table resident on-device instead.
-					env = append(env, corev1.EnvVar{
-						Name:  "VLLM_PLE_CPU_OFFLOAD",
-						Value: "0",
-					})
-					break
-				}
-			}
-		}
 	}
 
 	// A bring-your-own model is sized and configured from an operator-supplied
@@ -966,7 +937,7 @@ func buildMainContainerEnv(runtimeName pkgmodel.RuntimeName, inferenceParam *pkg
 	// than discovering the mismatch as an out-of-memory failure during load.
 	if digest, ok := pkgmodel.CustomModelDigest(inferenceParam.Metadata.Name); ok {
 		env = append(env, corev1.EnvVar{
-			Name:  consts.ModelConfigSHA256EnvName,
+			Name:  modelstreaming.ModelConfigSHA256EnvName,
 			Value: digest,
 		})
 	}
@@ -1082,6 +1053,25 @@ func SetHFToken(ctx *builder.WorkspaceGeneratorContext, spec *corev1.PodSpec) er
 	return nil
 }
 
+// expectedAdaptersEnv returns the env var that declares the adapters vLLM
+// serves, each as "<served-model-name>/<adapter>". The names are also the
+// adapter directory names under the adapter volume.
+func expectedAdaptersEnv(runtimeName pkgmodel.RuntimeName, inferenceParam *pkgmodel.PresetParam, adapters []v1beta1.AdapterSpec) []corev1.EnvVar {
+	if runtimeName != pkgmodel.RuntimeNameVLLM || inferenceParam.VLLM.DisallowLoRA {
+		return nil
+	}
+	names := make([]string, 0, len(adapters))
+	for _, adapter := range adapters {
+		if adapter.Source != nil {
+			names = append(names, adapter.Source.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: expectedAdaptersEnvName, Value: strings.Join(names, ",")}}
+}
+
 func SetAdapterPuller(ctx *builder.WorkspaceGeneratorContext, spec *corev1.PodSpec) error {
 	if len(ctx.Workspace.Inference.Adapters) == 0 {
 		return nil
@@ -1190,7 +1180,7 @@ func SetDistributedInferenceProbe(ctx *builder.WorkspaceGeneratorContext, spec *
 	// Determine vLLM port: decode pods use PortDecodeVLLM, others use default.
 	var vllmPort int32
 	if needsRoutingSidecar(ctx.Workspace) {
-		vllmPort = consts.PortDecodeVLLM
+		vllmPort = portDecodeVLLM
 	}
 
 	// 60 seconds initial delay for liveness probe to allow workers to join the cluster
@@ -1273,10 +1263,19 @@ func appendRequiredNodeSelectorRequirements(spec *corev1.PodSpec, reqs []corev1.
 	nodeSel.NodeSelectorTerms[0].MatchExpressions = append(nodeSel.NodeSelectorTerms[0].MatchExpressions, reqs...)
 }
 
-const cpuInferenceWorkloadLabel = "kaito.sh/cpu-inference-workload"
+// migProfile returns the MIG profile the workspace requests under the "mixed"
+// strategy. Node-detected MIG under the "single" strategy has no spec profile
+// and keeps requesting whole GPUs.
+func migProfile(ws *v1beta1.Workspace) string {
+	if p := ws.Resource.Partition; p != nil && p.Mode == v1beta1.PartitionModeMIG {
+		return p.Profile
+	}
+	return ""
+}
 
-func applyCPUDedicatedPlacement(ws *v1beta1.Workspace, spec *corev1.PodSpec, isCPUInference bool) {
-	if spec == nil || !isCPUInference || ws == nil {
+func applyExclusivePlacement(ws *v1beta1.Workspace, spec *corev1.PodSpec, driver iaccel.Driver) {
+	exclusive := driver.ExclusiveNodeLabels()
+	if spec == nil || len(exclusive) == 0 || ws == nil {
 		return
 	}
 	if spec.Affinity == nil {
@@ -1291,7 +1290,7 @@ func applyCPUDedicatedPlacement(ws *v1beta1.Workspace, spec *corev1.PodSpec, isC
 		corev1.PodAffinityTerm{
 			TopologyKey: corev1.LabelHostname,
 			LabelSelector: &metav1.LabelSelector{
-				MatchLabels: map[string]string{cpuInferenceWorkloadLabel: "true"},
+				MatchLabels: exclusive,
 			},
 			// Empty NamespaceSelector matches all namespaces, not just this parent.
 			NamespaceSelector: &metav1.LabelSelector{},
@@ -1318,7 +1317,7 @@ func applyInferenceRoleEnv(labels map[string]string, containerName string, spec 
 	for i := range spec.Containers {
 		if spec.Containers[i].Name == containerName {
 			spec.Containers[i].Env = append(spec.Containers[i].Env, corev1.EnvVar{
-				Name:  consts.InferenceRoleEnvName,
+				Name:  inferenceRoleEnvName,
 				Value: role,
 			})
 			// VLLM_NIXL_SIDE_CHANNEL_HOST is required for NIXL KV transfer
@@ -1348,22 +1347,22 @@ func injectRoutingSidecar(spec *corev1.PodSpec) {
 
 	// Rewrite the main vLLM container port declaration from 5000 to 5001.
 	for i := range spec.Containers[0].Ports {
-		if spec.Containers[0].Ports[i].ContainerPort == consts.PortInferenceServer {
-			spec.Containers[0].Ports[i].ContainerPort = consts.PortDecodeVLLM
+		if spec.Containers[0].Ports[i].ContainerPort == manifests.PortInferenceServer {
+			spec.Containers[0].Ports[i].ContainerPort = portDecodeVLLM
 		}
 	}
 
 	// Append the routing sidecar that listens on 5000 and proxies to vLLM on 5001.
 	spec.Containers = append(spec.Containers, corev1.Container{
 		Name:  "llm-d-routing-sidecar",
-		Image: fmt.Sprintf("%s:%s", consts.RoutingSidecarImage, consts.RoutingSidecarTag),
+		Image: fmt.Sprintf("%s:%s", routingSidecarImage, routingSidecarTag),
 		Args: []string{
-			fmt.Sprintf("--port=%d", consts.PortInferenceServer),
-			fmt.Sprintf("--vllm-port=%d", consts.PortDecodeVLLM),
+			fmt.Sprintf("--port=%d", manifests.PortInferenceServer),
+			fmt.Sprintf("--vllm-port=%d", portDecodeVLLM),
 			"--secure-proxy=false",
 		},
 		Ports: []corev1.ContainerPort{
-			{ContainerPort: consts.PortInferenceServer, Name: "sidecar", Protocol: corev1.ProtocolTCP},
+			{ContainerPort: manifests.PortInferenceServer, Name: "sidecar", Protocol: corev1.ProtocolTCP},
 		},
 		Env: []corev1.EnvVar{
 			{
@@ -1424,8 +1423,10 @@ func applyGeneratorRuntimeOverrides(params *pkgmodel.PresetParam, gpuConfig *sku
 	if params.VLLM.ModelRunParams == nil {
 		params.VLLM.ModelRunParams = make(map[string]string)
 	}
-	params.VLLM.ModelRunParams["gpu-memory-utilization"] =
-		hfgen.ResolveGPUMemoryUtilization(gpuConfig.GPUModel)
+	if _, configured := params.VLLM.ModelRunParams["gpu-memory-utilization"]; !configured {
+		params.VLLM.ModelRunParams["gpu-memory-utilization"] =
+			hfgen.ResolveGPUMemoryUtilization(params.VLLM.ModelName, gpuConfig.GPUModel)
+	}
 	if _, configured := params.VLLM.ModelRunParams["compilation-config.cudagraph_mode"]; !configured {
 		if mode, ok := hfgen.ResolveCUDAGraphMode(params.VLLM.ModelName, gpuConfig.GPUModel); ok {
 			params.VLLM.ModelRunParams["compilation-config.cudagraph_mode"] = mode
@@ -1438,6 +1439,9 @@ func applyGeneratorRuntimeOverrides(params *pkgmodel.PresetParam, gpuConfig *sku
 	}
 	if dtype, ok := hfgen.ResolveIndexerKVDtype(params.Architectures, gpuConfig.GPUModel); ok {
 		params.VLLM.ModelRunParams["attention-config.indexer_kv_dtype"] = dtype
+	}
+	if config, ok := hfgen.ResolveEngramConfig(params.Architectures, gpuConfig.GPUModel); ok {
+		params.VLLM.ModelRunParams["engram-config"] = config
 	}
 }
 
@@ -1473,68 +1477,96 @@ func defaultFallbackNGramConfig() *pkgmodel.SpeculativeDecodingConfig {
 	}
 }
 
-type rawInferenceConfig struct {
-	VLLM map[string]any `yaml:"vllm"`
-}
-
-// loadUserSpeculativeConfig returns true when the user-provided inference
-// ConfigMap already sets vllm.speculative-config. Callers should only invoke it
-// on the vLLM + annotation=true path so unrelated workloads do not gain a new
-// dependency on ConfigMap readability/parsing.
-func loadUserSpeculativeConfig(ctx context.Context, kubeClient client.Client, ws *v1beta1.Workspace) (bool, error) {
+// loadUserSpeculativeConfig reads overrides only on the opted-in vLLM path.
+func loadUserSpeculativeConfig(ctx context.Context, kubeClient client.Client, ws *v1beta1.Workspace) (map[string]any, error) {
 	if ws == nil || ws.Inference == nil || ws.Inference.Config == "" {
-		return false, nil
+		return nil, nil
 	}
 	if kubeClient == nil {
-		return false, fmt.Errorf("kube client is required to read inference config %q", ws.Inference.Config)
+		return nil, fmt.Errorf("kube client is required to read inference config %q", ws.Inference.Config)
 	}
 
 	var cm corev1.ConfigMap
 	if err := kubeClient.Get(ctx, client.ObjectKey{Name: ws.Inference.Config, Namespace: ws.Namespace}, &cm); err != nil {
-		return false, fmt.Errorf("get inference config ConfigMap %s/%s: %w", ws.Namespace, ws.Inference.Config, err)
+		return nil, fmt.Errorf("get inference config ConfigMap %s/%s: %w", ws.Namespace, ws.Inference.Config, err)
 	}
 
 	inferenceConfigYAML, ok := cm.Data[pkgmodel.ConfigfileNameVLLM]
 	if !ok {
-		return false, fmt.Errorf("ConfigMap %s/%s missing %q", ws.Namespace, ws.Inference.Config, pkgmodel.ConfigfileNameVLLM)
+		return nil, fmt.Errorf("ConfigMap %s/%s missing %q", ws.Namespace, ws.Inference.Config, pkgmodel.ConfigfileNameVLLM)
 	}
 
-	var cfg rawInferenceConfig
-	if err := yaml.Unmarshal([]byte(inferenceConfigYAML), &cfg); err != nil {
-		return false, fmt.Errorf("parse %s/%s %q: %w", ws.Namespace, ws.Inference.Config, pkgmodel.ConfigfileNameVLLM, err)
+	cfg, err := parseInferenceRuntimeConfig(inferenceConfigYAML)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s/%s %q: %w", ws.Namespace, ws.Inference.Config, pkgmodel.ConfigfileNameVLLM, err)
 	}
-	if cfg.VLLM == nil {
-		return false, nil
-	}
-	_, ok = cfg.VLLM["speculative-config"]
-	return ok, nil
+	return cfg.VLLM, nil
 }
 
 // applySpeculativeDecoding evaluates the speculative-decoding annotation and,
 // when applicable, mutates inferenceParam.VLLM.ModelRunParams to include the
-// --speculative-config flag. The decision is returned so callers (and tests)
-// can assert the reason without inspecting the ModelRunParams map.
-func applySpeculativeDecoding(ws *v1beta1.Workspace, runtimeName pkgmodel.RuntimeName, inferenceParam *pkgmodel.PresetParam, userConfigHasSpeculativeOverride bool) (SpecDecoDecision, error) {
+// --speculative-config flag and any engine args the config requires.
+// pipelineParallel reports whether the workload spans nodes with pipeline
+// parallelism; gpuConfig and numNodes describe the GPUs the weights shard
+// across. The decision is returned so callers (and tests) can assert the
+// reason without inspecting the ModelRunParams map.
+func applySpeculativeDecoding(ws *v1beta1.Workspace, runtimeName pkgmodel.RuntimeName, inferenceParam *pkgmodel.PresetParam, userConfig map[string]any, pipelineParallel bool, gpuConfig *sku.GPUConfig, numNodes int) (SpecDecoDecision, error) {
 	if runtimeName != pkgmodel.RuntimeNameVLLM ||
 		ws.Annotations[v1beta1.AnnotationEnableSpeculativeDecoding] != "true" {
 		return SpecDecoSkip, nil
 	}
-	if userConfigHasSpeculativeOverride {
+	if _, overridden := userConfig["speculative-config"]; overridden {
 		return SpecDecoConfigMapOverride, nil
 	}
 
-	// Current reachable injected methods in this PR are only preset-tuned mtp
-	// and the universal ngram fallback; both are allowed under pipeline
-	// parallelism. If KAITO later wires a method that is not PP-safe, add an
-	// explicit guard here before injection.
-	// Preset-tuned entry wins when present (e.g. mtp for DeepSeek R1/V3/V3.2). Otherwise
-	// fall back to the universal ngram default so any preset the user opts into
-	// still gets a working speculative-config injection.
+	// Preset-tuned entry wins when present (e.g. mtp for DeepSeek R1/V3/V3.2,
+	// dspark for DeepSeek-V4.1-Flash). Otherwise fall back to the universal
+	// ngram default so any preset the user opts into still gets a working
+	// speculative-config injection. mtp, ngram and dspark run under pipeline
+	// parallelism, but dspark's adaptive verification needs full CUDA graphs
+	// and a pipeline-parallel size of one
+	// (https://github.com/vllm-project/vllm/blob/v0.30.0/vllm/config/vllm.py#L2934-L2943),
+	// after resolving user overrides.
 	sdCfg := inferenceParam.SpeculativeDecoding
 	fallback := false
 	if sdCfg == nil {
 		sdCfg = defaultFallbackNGramConfig()
 		fallback = true
+	}
+	if sdCfg.DSpark != nil && sdCfg.DSpark.EnableAdaptiveVerification {
+		compatible, graphModeOverride, err := adaptiveVerificationSupported(inferenceParam, userConfig, pipelineParallel, gpuConfig)
+		if err != nil {
+			return SpecDecoNotEvaluated, err
+		}
+		if graphModeOverride != "" {
+			if inferenceParam.VLLM.ModelRunParams == nil {
+				inferenceParam.VLLM.ModelRunParams = make(map[string]string)
+			}
+			// Preserve JSON graph-mode overrides when vLLM merges dotted flags last.
+			inferenceParam.VLLM.ModelRunParams["compilation-config.cudagraph_mode"] = graphModeOverride
+		}
+		if !compatible {
+			cfg := *sdCfg
+			dspark := *sdCfg.DSpark
+			dspark.EnableAdaptiveVerification = false
+			cfg.DSpark = &dspark
+			sdCfg = &cfg
+		}
+	}
+	// DSpark's draft head needs memory beyond the weights. When the estimate is
+	// unavailable (unknown model size or GPU memory), keep the user's opt-in.
+	if sdCfg.DSpark != nil {
+		headroom, known, err := estimator.KVHeadroomBytesPerGPU(inferenceParam, gpuConfig, numNodes)
+		if err != nil {
+			return SpecDecoNotEvaluated, err
+		}
+		if known && headroom < minDSparkKVHeadroomGiB*float64(sku.GiB) {
+			klog.InfoS("Not injecting speculative decoding: too little GPU memory left after model weights",
+				"workspace", klog.KObj(ws), "method", sdCfg.Method,
+				"estimatedHeadroomGiBPerGPU", fmt.Sprintf("%.1f", headroom/float64(sku.GiB)),
+				"requiredGiBPerGPU", minDSparkKVHeadroomGiB)
+			return SpecDecoSkippedLowGPUMemory, nil
+		}
 	}
 	blob, err := vllmFormat(sdCfg)
 	if err != nil {
@@ -1544,6 +1576,9 @@ func applySpeculativeDecoding(ws *v1beta1.Workspace, runtimeName pkgmodel.Runtim
 		inferenceParam.VLLM.ModelRunParams = map[string]string{}
 	}
 	inferenceParam.VLLM.ModelRunParams["speculative-config"] = shellSingleQuote(blob)
+	for flag, value := range sdCfg.EngineArgs {
+		inferenceParam.VLLM.ModelRunParams[flag] = value
+	}
 	if fallback {
 		return SpecDecoInjectedNGramFallback, nil
 	}
@@ -1553,25 +1588,48 @@ func applySpeculativeDecoding(ws *v1beta1.Workspace, runtimeName pkgmodel.Runtim
 // vllmFormat converts a typed SpeculativeDecodingConfig into the JSON shape
 // vLLM expects for --speculative-config.
 func vllmFormat(sd *pkgmodel.SpeculativeDecodingConfig) (string, error) {
+	const (
+		methodKey                     = "method"
+		modelKey                      = "model"
+		numSpeculativeTokensKey       = "num_speculative_tokens"
+		promptLookupMaxKey            = "prompt_lookup_max"
+		draftSampleMethodKey          = "draft_sample_method"
+		rejectionSampleMethodKey      = "rejection_sample_method"
+		enableAdaptiveVerificationKey = "enable_adaptive_verification"
+	)
 	if sd == nil {
 		return "", fmt.Errorf("vllmFormat: SpeculativeDecodingConfig is nil")
 	}
-	m := map[string]any{"method": sd.Method}
+	m := map[string]any{methodKey: sd.Method}
 	switch sd.Method {
 	case "mtp":
 		if sd.MTP == nil {
 			return "", fmt.Errorf("method=mtp requires mtp config")
 		}
-		m["num_speculative_tokens"] = sd.MTP.NumSpeculativeTokens
+		m[numSpeculativeTokensKey] = sd.MTP.NumSpeculativeTokens
 		if sd.MTP.Model != "" {
-			m["model"] = sd.MTP.Model
+			m[modelKey] = sd.MTP.Model
 		}
 	case "ngram":
 		if sd.NGram == nil {
 			return "", fmt.Errorf("method=ngram requires ngram config")
 		}
-		m["num_speculative_tokens"] = sd.NGram.NumSpeculativeTokens
-		m["prompt_lookup_max"] = sd.NGram.PromptLookupMax
+		m[numSpeculativeTokensKey] = sd.NGram.NumSpeculativeTokens
+		m[promptLookupMaxKey] = sd.NGram.PromptLookupMax
+	case "dspark":
+		if sd.DSpark == nil {
+			return "", fmt.Errorf("method=dspark requires dspark config")
+		}
+		m[numSpeculativeTokensKey] = sd.DSpark.NumSpeculativeTokens
+		if sd.DSpark.DraftSampleMethod != "" {
+			m[draftSampleMethodKey] = sd.DSpark.DraftSampleMethod
+		}
+		if sd.DSpark.RejectionSampleMethod != "" {
+			m[rejectionSampleMethodKey] = sd.DSpark.RejectionSampleMethod
+		}
+		if sd.DSpark.EnableAdaptiveVerification {
+			m[enableAdaptiveVerificationKey] = true
+		}
 	default:
 		return "", fmt.Errorf("unsupported speculative decoding method %q", sd.Method)
 	}

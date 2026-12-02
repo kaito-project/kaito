@@ -37,7 +37,6 @@ import (
 	"github.com/kaito-project/kaito/pkg/catalog"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 	"github.com/kaito-project/kaito/pkg/sku"
-	"github.com/kaito-project/kaito/pkg/utils/consts"
 )
 
 const (
@@ -50,7 +49,7 @@ var (
 	dataDownloaderScript string
 
 	containerPorts = []corev1.ContainerPort{{
-		ContainerPort: consts.PortInferenceServer,
+		ContainerPort: manifests.PortInferenceServer,
 	}}
 
 	// Come up with valid liveness and readiness probes for fine-tuning
@@ -62,22 +61,23 @@ func defaultTolerations() []corev1.Toleration {
 	tolerations := []corev1.Toleration{
 		{
 			Effect:   corev1.TaintEffectNoSchedule,
-			Operator: corev1.TolerationOpEqual,
-			Key:      consts.GPUString,
+			Operator: corev1.TolerationOpExists,
+			Key:      nodes.CapacityNvidiaGPU,
 		},
 		{
-			Effect: corev1.TaintEffectNoSchedule,
-			Value:  consts.GPUString,
-			Key:    consts.SKUString,
+			Effect:   corev1.TaintEffectNoSchedule,
+			Value:    kaitov1beta1.SKUGPU,
+			Key:      kaitov1beta1.LabelSKU,
+			Operator: corev1.TolerationOpEqual,
 		},
 	}
 
 	if sku.IsAzureCloudProvider() {
 		tolerations = append(tolerations, corev1.Toleration{
 			Effect:   corev1.TaintEffectNoSchedule,
-			Key:      consts.SpotInstanceKey,
+			Key:      manifests.SpotInstanceKey,
 			Operator: corev1.TolerationOpEqual,
-			Value:    consts.SpotInstanceValue,
+			Value:    manifests.SpotInstanceValue,
 		})
 	}
 

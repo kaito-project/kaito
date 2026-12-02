@@ -52,10 +52,10 @@ import (
 	karpenterv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
-	"github.com/kaito-project/kaito/api/v1beta1"
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
 	"github.com/kaito-project/kaito/internal/cache"
 	"github.com/kaito-project/kaito/internal/estimator/nodesestimator"
+	"github.com/kaito-project/kaito/internal/featuregates"
 	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/internal/inference"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming"
@@ -68,17 +68,18 @@ import (
 	byoprovisioner "github.com/kaito-project/kaito/internal/nodeprovision/byo-provisioner"
 	"github.com/kaito-project/kaito/internal/tuning"
 	"github.com/kaito-project/kaito/pkg/catalog"
+	"github.com/kaito-project/kaito/pkg/consts"
 	"github.com/kaito-project/kaito/pkg/estimator"
-	"github.com/kaito-project/kaito/pkg/featuregates"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
-	mmconsts "github.com/kaito-project/kaito/pkg/modelmirror/consts"
-	"github.com/kaito-project/kaito/pkg/utils/consts"
 )
 
 const (
 	WorkspaceHashAnnotation = "workspace.kaito.io/hash"
 	WorkspaceNameLabel      = "workspace.kaito.io/name"
 	revisionHashSuffix      = 5
+
+	// workspaceFinalizer makes sure the workspace controller handles garbage collection.
+	workspaceFinalizer = "workspace.finalizer.kaito.sh"
 )
 
 type WorkspaceReconciler struct {
@@ -155,7 +156,7 @@ func (c *WorkspaceReconciler) Reconcile(ctx context.Context, req reconcile.Reque
 
 	// BYO auto-selection requires a healthy GPU node to identify the effective SKU.
 	// Return an error before workload creation so reconciliation retries with backoff.
-	if featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] && workspaceObj.Resource.AutoSelectsSKU() {
+	if featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] && workspaceObj.Resource.AutoSelectsSKU() {
 		it, selErr := byoprovisioner.SelectInstanceType(ctx, c.Client, workspaceObj)
 		if selErr != nil {
 			return reconcile.Result{}, selErr
@@ -174,9 +175,9 @@ func (c *WorkspaceReconciler) Reconcile(ctx context.Context, req reconcile.Reque
 }
 
 func (c *WorkspaceReconciler) ensureFinalizer(ctx context.Context, workspaceObj *kaitov1beta1.Workspace) error {
-	if !controllerutil.ContainsFinalizer(workspaceObj, consts.WorkspaceFinalizer) {
+	if !controllerutil.ContainsFinalizer(workspaceObj, workspaceFinalizer) {
 		patch := client.MergeFrom(workspaceObj.DeepCopy())
-		controllerutil.AddFinalizer(workspaceObj, consts.WorkspaceFinalizer)
+		controllerutil.AddFinalizer(workspaceObj, workspaceFinalizer)
 		if err := c.Client.Patch(ctx, workspaceObj, patch); err != nil {
 			klog.ErrorS(err, "failed to ensure the finalizer to the workspace", "workspace", klog.KObj(workspaceObj))
 			return err
@@ -365,7 +366,7 @@ func (c *WorkspaceReconciler) validateExistingModelMirror(wObj *kaitov1beta1.Wor
 			reason: reasonModelMirrorCreateFailed,
 			err: fmt.Errorf("ModelMirror %s in namespace %s uses StorageClass %q but this workspace requires %q; "+
 				"delete the existing ModelMirror or align the %s annotation",
-				crName, existing.Namespace, got, want, mmconsts.AnnotationModelMirrorStorageClass),
+				crName, existing.Namespace, got, want, kaitov1beta1.AnnotationModelMirrorStorageClass),
 		}
 	}
 	return nil
@@ -476,7 +477,7 @@ func (c *WorkspaceReconciler) addOrUpdateWorkspace(ctx context.Context, wObj *ka
 	// until the cache is ready. Gated on the distributed-cache feature flag so
 	// the cache library itself stays feature-gate agnostic.
 	cacheRequeueNeeded := false
-	if featuregates.FeatureGates[consts.FeatureFlagDistributedCache] {
+	if featuregates.FeatureGates[featuregates.FeatureFlagDistributedCache] {
 		cacheResult := cache.ReconcileCache(ctx, c.Client, wObj, &wObj.Status)
 		if cacheResult.BlockDeployment {
 			klog.V(2).InfoS("Cache not ready, blocking deployment", "workspace", klog.KObj(wObj))
@@ -574,7 +575,7 @@ func (c *WorkspaceReconciler) syncControllerRevision(ctx context.Context, wObj *
 				annotations[kaitov1beta1.WorkspaceRevisionAnnotation] = strconv.FormatInt(revisionNum, 10)
 			}
 
-			if len(revisions.Items) > consts.MaxRevisionHistoryLimit {
+			if len(revisions.Items) > resources.MaxRevisionHistoryLimit {
 				if err := c.Delete(ctx, &revisions.Items[0]); err != nil {
 					return fmt.Errorf("failed to delete old revision: %w", err)
 				}
@@ -757,6 +758,11 @@ func (c *WorkspaceReconciler) applyInference(ctx context.Context, wObj *kaitov1b
 	if existingErr != nil && !apierrors.IsNotFound(existingErr) {
 		return existingErr
 	}
+	if existingErr == nil && !metav1.IsControlledBy(existingObj, wObj) {
+		klog.InfoS("Skipping StatefulSet not controlled by workspace; delete or rename the conflicting StatefulSet",
+			"statefulset", klog.KObj(existingObj), "workspace", klog.KObj(wObj))
+		return nil
+	}
 
 	baseImageUpgrade := false
 	if existingErr == nil {
@@ -774,7 +780,7 @@ func (c *WorkspaceReconciler) applyInference(ctx context.Context, wObj *kaitov1b
 		}
 	}
 
-	if featuregates.FeatureGates[consts.FeatureFlagDistributedCache] && cache.HasAttachment(wObj) {
+	if featuregates.FeatureGates[featuregates.FeatureFlagDistributedCache] && cache.HasAttachment(wObj) {
 		if err := cache.ApplyPresetCacheMutations(ctx, wObj, c.Client, model, desiredStatefulSet); err != nil {
 			return err
 		}
@@ -934,7 +940,7 @@ func (c *WorkspaceReconciler) syncWorkspaceStatus(ctx context.Context, key types
 		// downgrades *CacheReady when the cache was not injected into the pod.
 		// Gated on the distributed-cache feature flag so the cache library stays
 		// feature-gate agnostic.
-		if featuregates.FeatureGates[consts.FeatureFlagDistributedCache] {
+		if featuregates.FeatureGates[featuregates.FeatureFlagDistributedCache] {
 			cache.ReconcileCache(ctx, c.Client, wObj, status)
 		}
 
@@ -1080,6 +1086,7 @@ const (
 	inferenceReasonModelBundleMismatch = consts.ReasonModelBundleMismatch
 	inferenceReasonImagePullError      = consts.ReasonImagePullError
 	inferenceReasonCrashLoopBackOff    = consts.ReasonContainerCrashLoopBackOff
+	inferenceReasonLoRAAdapterInvalid  = consts.ReasonLoRAAdapterInvalid
 	inferenceReasonOOMKilled           = consts.ReasonContainerOOMKilled
 	inferenceReasonContainerStartError = consts.ReasonContainerStartError
 	inferenceReasonEvicted             = "PodEvicted"
@@ -1252,6 +1259,23 @@ func detectContainerFailure(pods *corev1.PodList) (reason, message string) {
 			},
 		},
 		{
+			// The vLLM runtime writes a termination message starting with
+			// "LoRAAdapterInvalid:" when a declared adapter is unusable. Checking the
+			// current termination as well as the last one reports it from the first crash.
+			reason: inferenceReasonLoRAAdapterInvalid,
+			match: func(cs corev1.ContainerStatus) (bool, string) {
+				for _, t := range []*corev1.ContainerStateTerminated{cs.State.Terminated, cs.LastTerminationState.Terminated} {
+					if t == nil {
+						continue
+					}
+					if cause, ok := strings.CutPrefix(t.Message, inferenceReasonLoRAAdapterInvalid+":"); ok {
+						return true, fmt.Sprintf("container %q has an invalid LoRA adapter: %s", cs.Name, strings.TrimSpace(cause))
+					}
+				}
+				return false, ""
+			},
+		},
+		{
 			reason: inferenceReasonCrashLoopBackOff,
 			match: func(cs corev1.ContainerStatus) (bool, string) {
 				if w := cs.State.Waiting; w != nil && w.Reason == "CrashLoopBackOff" {
@@ -1405,7 +1429,7 @@ func (c *WorkspaceReconciler) collectTuningStatusSnapshot(ctx context.Context, w
 const reasonModelMirrorPending = consts.ReasonModelMirrorPending
 
 func modelMirrorPendingReason(cr *kaitov1alpha1.ModelMirror) string {
-	cond := meta.FindStatusCondition(cr.Status.Conditions, mmconsts.ConditionTypeReady)
+	cond := meta.FindStatusCondition(cr.Status.Conditions, string(kaitov1alpha1.ModelMirrorConditionTypeReady))
 	if cond == nil || cond.Status == metav1.ConditionTrue || cond.Reason == "" {
 		return reasonModelMirrorPending
 	}
@@ -1737,7 +1761,7 @@ func (c *WorkspaceReconciler) UpdateWorkspaceTargetNodeCount(ctx context.Context
 	var err error
 	targetNodeCount := int32(1)
 	if wObj.Status.TargetNodeCount == 0 {
-		isCPU := kaitov1beta1.IsCPUInferenceWorkspace(wObj)
+		isCPU := kaitov1beta1.IsCPUInferenceWorkspace(ctx, wObj)
 		if isCPU && wObj.Inference.Preset != nil {
 			if err := resources.UpdateStatusWithRetry(ctx, c.Client, client.ObjectKey{Namespace: wObj.Namespace, Name: wObj.Name}, func(obj *kaitov1beta1.Workspace) error {
 				status := &obj.Status
@@ -1772,7 +1796,7 @@ func (c *WorkspaceReconciler) UpdateWorkspaceTargetNodeCount(ctx context.Context
 		if err := resources.UpdateStatusWithRetry(ctx, c.Client, client.ObjectKey{Name: wObj.Name, Namespace: wObj.Namespace}, func(obj *kaitov1beta1.Workspace) error {
 			status := &obj.Status
 			if wObj.Inference != nil {
-				if v1beta1.GetWorkspaceRuntimeName(wObj) == pkgmodel.RuntimeNameVLLM {
+				if kaitov1beta1.GetWorkspaceRuntimeName(wObj) == pkgmodel.RuntimeNameVLLM {
 					targetNodeCount, err = c.Estimator.EstimateNodeCount(ctx, req, c.Client)
 					if err != nil {
 						return fmt.Errorf("failed to calculate target node count: %w", err)
@@ -1833,7 +1857,7 @@ func (c *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&batchv1.Job{})
 
 	// Only watch NodeClaim resources if node auto-provisioning is enabled
-	if !featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] {
+	if !featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] {
 		bldr = bldr.Watches(&karpenterv1.NodeClaim{},
 			&nodeClaimEventHandler{
 				logger:         c.klogger,
@@ -1845,13 +1869,13 @@ func (c *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	// Watch ModelMirror CRs to immediately reconcile workspaces when downloads complete.
-	if featuregates.FeatureGates[consts.FeatureFlagModelStreaming] {
+	if featuregates.FeatureGates[featuregates.FeatureFlagModelStreaming] {
 		bldr = bldr.Watches(&kaitov1alpha1.ModelMirror{},
 			enqueueWorkspacesForModelMirror(c.Client),
 		)
 	}
 
-	if featuregates.FeatureGates[consts.FeatureFlagDistributedCache] {
+	if featuregates.FeatureGates[featuregates.FeatureFlagDistributedCache] {
 		bldr = bldr.Watches(&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 				return cacheConfigMapRequests(ctx, c.Client, obj)

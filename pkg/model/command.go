@@ -15,7 +15,11 @@ package model
 
 import (
 	"fmt"
+	"maps"
+	"math"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,10 +29,24 @@ const (
 	errInvalidModelVersionURL = "invalid model version URL: %s. Expected format: https://huggingface.co/<org>/<model>/commit/<revision>"
 )
 
+// ParseGPUMemoryUtilization validates vLLM's GPU memory budget fraction.
+func ParseGPUMemoryUtilization(value string) (float64, error) {
+	utilization, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid gpu-memory-utilization %q: %w", value, err)
+	}
+	if math.IsNaN(utilization) || utilization <= 0 || utilization > 1 {
+		return 0, fmt.Errorf("gpu-memory-utilization must be in (0, 1], got %q", value)
+	}
+	return utilization, nil
+}
+
 func buildCmdStr(baseCommand string, runParams ...map[string]string) string {
 	updatedBaseCommand := baseCommand
 	for _, runParam := range runParams {
-		for key, value := range runParam {
+		// Sort keys so the generated command is deterministic.
+		for _, key := range slices.Sorted(maps.Keys(runParam)) {
+			value := runParam[key]
 			if value == "" {
 				updatedBaseCommand = fmt.Sprintf("%s --%s", updatedBaseCommand, key)
 			} else {

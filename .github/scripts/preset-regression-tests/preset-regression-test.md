@@ -21,7 +21,7 @@ Shared matrix and infrastructure policy lives in `.github/preset-regression-conf
 The default safety factor covers modest runtime overhead. Use `minimumGPUsOverrides`
 only for measured model/GPU combinations that need more memory than this estimate.
 
-Correctness configuration is in `benchmarks/gsm8k/config.yaml`. It controls the dataset revision, evaluator version, sample selection, generation profiles, concurrency, retries, timeouts, and allowed accuracy regression. Model-specific execution and generation overrides are resolved before evaluation.
+Correctness configuration is in `test/benchmarks/gsm8k/config.yaml`. It controls the dataset revision, evaluator version, sample selection, generation profiles, concurrency, retries, timeouts, and allowed accuracy regression. Model-specific execution and generation overrides are resolved before evaluation.
 
 ## Run locally
 
@@ -65,6 +65,14 @@ The aggregate results file contains one entry per target:
 - `skipped`: the target was excluded by policy, lacked an instance mapping, or the global run budget expired.
 - `actualNodes`: estimator result observed in Workspace status.
 - `correctness`: GSM8K comparison summary.
+- `retries`: transient-failure retries used before the recorded attempt.
+- `timings`: time-to-ready phases of the recorded attempt, in seconds, from Kubernetes timestamps. A phase that was not reached is omitted, and multi-node Workspaces report the slowest pod.
+  - `nodeProvisionSeconds`: Workspace creation to `ResourceReady=True`.
+  - `imagePullSeconds`: pod scheduled to inference container started. Omitted when a container restarted.
+  - `modelStartupSeconds`: container started to `InferenceReady=True`. This covers weight download, model load, and the benchmark startup probe.
+  - `readyTotalSeconds`: Workspace creation to `InferenceReady=True`.
+
+In GitHub Actions, the runner also appends one table per GPU pool to the job summary, with a row per target as it finishes: status, the phases above, peak TPM, GSM8K accuracy with its delta from the baseline, and total duration.
 
 ### GSM8K
 
@@ -80,7 +88,7 @@ $$
 
 Update baselines only after reviewing successful artifacts and confirming that the environment and runtime represent the intended release. Recollect affected correctness baselines after changing the dataset revision, evaluator, sample selection, prompt/generation profile, or model behavior.
 
-The promotion CLI accepts artifact directories, individual `gsm8k-summary.json` files, and aggregate results JSON files. The baseline path defaults to `benchmarks/gsm8k/baselines.yaml`.
+The promotion CLI accepts artifact directories, individual `gsm8k-summary.json` files, and aggregate results JSON files. The baseline path defaults to `test/benchmarks/gsm8k/baselines.yaml`.
 
 Preview all candidates without modifying files:
 
@@ -100,7 +108,7 @@ python3 .github/scripts/preset-regression-tests/update_preset_regression_baselin
   --artifacts /path/to/preset-regression-h100
 ```
 
-The CLI ignores failed summaries, validates metric ranges, deduplicates by deployment identity, preserves unaffected targets, and sorts the resulting manifest. Always inspect `git diff -- benchmarks/gsm8k/baselines.yaml` before committing.
+The CLI ignores failed summaries, validates metric ranges, deduplicates by deployment identity, preserves unaffected targets, and sorts the resulting manifest. Always inspect `git diff -- test/benchmarks/gsm8k/baselines.yaml` before committing.
 Historical deployment identities may remain in the manifest after the matrix changes.
 Coverage validation requires baselines for active targets but ignores these stale entries
 until replacement measurements have been collected and reviewed.

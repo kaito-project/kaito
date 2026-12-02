@@ -12,6 +12,7 @@ This guide walks through the end-to-end workflow for using [LoRA](https://arxiv.
 - [Step 2: Deploy Inference with Adapters](#step-2-deploy-inference-with-adapters)
 - [Step 3: Test the Inference Endpoint](#step-3-test-the-inference-endpoint)
 - [Using Multiple Adapters](#using-multiple-adapters)
+- [Adapter IDs](#adapter-ids)
 - [Adapter Configuration Reference](#adapter-configuration-reference)
 - [Troubleshooting](#troubleshooting)
 
@@ -174,7 +175,7 @@ Key fields:
 
 | Field | Description |
 |-------|-------------|
-| `adapters[].source.name` | A unique name for the adapter |
+| `adapters[].source.name` | A unique name for the adapter. With vLLM, clients request it as `<served-model-name>/<name>`; see [Adapter IDs](#adapter-ids) |
 | `adapters[].source.image` | Container image containing the adapter weights |
 | `adapters[].source.volume` | Volume source (e.g., PVC) containing the adapter weights. Use instead of `image` to mount weights directly |
 | `adapters[].strength` | Adapter influence (0.0–1.0). **Transformers runtime only** — omit for vLLM |
@@ -202,6 +203,8 @@ kubectl run -it --rm --restart=Never curl --image=curlimages/curl:8.7.1 -- \
     "temperature": 0.7
   }'
 ```
+
+With the vLLM runtime, send `"model": "phi-3-mini-128k-instruct/my-lora-adapter"` to use the adapter; see [Adapter IDs](#adapter-ids).
 
 ---
 
@@ -241,6 +244,59 @@ inference:
 
 ---
 
+## Adapter IDs
+
+With the vLLM runtime, KAITO serves each adapter as `<served-model-name>/<adapter-name>`, so two models that use the same adapter name can share a router. The served model name is:
+
+- the InferenceSet name, for a Workspace created by an InferenceSet;
+- the Workspace name, for a bring-your-own model;
+- the preset's model name otherwise (for example `phi-4-mini-instruct` for preset `microsoft/Phi-4-mini-instruct`).
+
+In every case it is the base model ID listed by `/v1/models`.
+
+```yaml
+apiVersion: kaito.sh/v1beta1
+kind: InferenceSet
+metadata:
+  name: phi4
+spec:
+  replicas: 2
+  labelSelector:
+    matchLabels:
+      apps: phi4
+  template:
+    metadata:
+      labels:
+        apps: phi4
+    resource:
+      instanceType: Standard_NC24ads_A100_v4
+    inference:
+      preset:
+        name: microsoft/Phi-4-mini-instruct
+      adapters:
+        - source:
+            name: sql
+            volumeSource:
+              persistentVolumeClaim:
+                claimName: phi4-sql-adapter
+```
+
+`/v1/models` then lists `phi4` (the base model) and `phi4/sql`, and requests with `"model": "phi4/sql"` use the adapter.
+
+When at least one adapter is declared:
+
+- **LoRA capacity is sized automatically.** `max-loras` defaults to the number of adapters, and `max-lora-rank` defaults to the largest adapter rank (`r` or any `rank_pattern` value in `adapter_config.json`), rounded up to a value vLLM accepts (1, 8, 16, 32, 64, 128, 256, 320, or 512 in vLLM 0.32.0). Values you set in the inference `config` ConfigMap take precedence.
+- **Startup fails on a bad adapter.** The pod exits before serving, and never becomes Ready, when a declared adapter directory is missing or empty, its `adapter_config.json` is missing or invalid, or its rank is above vLLM's largest accepted rank or above an explicit `max-lora-rank`. The Workspace `InferenceReady` condition, and the InferenceSet `InferenceSetReady` condition, then report the reason `LoRAAdapterInvalid` with a message such as `container "<workspace>" has an invalid LoRA adapter: adapter "sql": directory /mnt/adapter/sql is empty`. Fix the adapter data, or the adapter list (on an InferenceSet, by recreating it, since its adapters are immutable). Undeclared adapter directories are ignored.
+- **Do not set `served-model-name` or `lora-modules` in the inference config.** Both are rejected: KAITO derives the adapter IDs from the served model name and registers the declared adapters itself.
+
+The Transformers runtime merges adapters into the base model, so it serves no separate adapter IDs.
+
+### Adapters are immutable on an InferenceSet
+
+An InferenceSet rejects any change to `spec.template.inference.adapters` (adding, removing, reordering, or editing an adapter) with `adapters are immutable; delete and recreate the InferenceSet`. Otherwise a rolling update would briefly serve different adapter sets behind one endpoint. Editing the adapters on a Workspace created by an InferenceSet is also rejected. Scaling and other edits still work, and standalone Workspaces stay mutable.
+
+---
+
 ## Adapter Configuration Reference
 
 ### Supported Base Models
@@ -261,6 +317,11 @@ The adapter container image should contain the LoRA weight files (typically `ada
 | Multiple adapters | ✅ | Limited |
 
 To select the Transformers runtime, add `kaito.sh/runtime: transformers` to your Workspace annotations.
+
+### Adapter Validation
+
+- `source.name` must be a valid DNS-1123 subdomain (lowercase letters, digits, `-`, and `.`), adapter names must be unique, and every adapter must set `source`. This is checked when a Workspace or InferenceSet is created as well as when it is updated.
+- A `source.volumeSource` must set exactly one of `persistentVolumeClaim`, `csi`, `azureFile`, or `nfs`. Other volume types, such as `hostPath`, are rejected for new adapters. An existing adapter whose volume is unchanged can still be updated.
 
 ### Fine-Tuning Methods
 

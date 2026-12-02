@@ -24,6 +24,7 @@ from llama_index.core.schema import TextNode
 from ragengine.embedding.base import BaseEmbeddingModel
 from ragengine.models import Document
 from ragengine.vector_store.faiss_store import FaissVectorStoreHandler
+from ragengine.vector_store.qdrant_store import QdrantVectorStoreHandler
 from ragengine.vector_store.retriever.hybrid_retriever import HybridRetriever
 
 CATS = [f"The cat number {i} sat on the mat." for i in range(12)]
@@ -47,11 +48,15 @@ class BagOfWordsEmbedding(BaseEmbeddingModel):
         return self._get_text_embedding(query)
 
 
-async def faiss_store_with_docs() -> FaissVectorStoreHandler:
-    store = FaissVectorStoreHandler(BagOfWordsEmbedding())
+def documents() -> list[Document]:
     docs = [Document(text=text, metadata={"topic": "cats"}) for text in CATS]
     docs.append(Document(text=REVENUE, metadata={"topic": "finance"}))
-    await store.index_documents("filter_index", docs)
+    return docs
+
+
+async def faiss_store_with_docs() -> FaissVectorStoreHandler:
+    store = FaissVectorStoreHandler(BagOfWordsEmbedding())
+    await store.index_documents("filter_index", documents())
     return store
 
 
@@ -116,3 +121,32 @@ async def test_metadata_filter_on_loaded_json_index():
         metadata_filter={"topic": "finance"},
     )
     assert [r["text"] for r in result["results"]] == [REVENUE]
+
+
+@pytest.mark.asyncio
+async def test_sync_retrieve_applies_the_metadata_filter_on_faiss():
+    """The synchronous path filters like the async one, with and without BM25."""
+    store = await faiss_store_with_docs()
+
+    def retrieve() -> list[str]:
+        retriever = HybridRetriever(
+            index=store.index_map["filter_index"],
+            max_results=2,
+            metadata_filter={"topic": "finance"},
+            filters_in_vector_store=store._filters_in_vector_store("filter_index"),
+        )
+        return [n.node.get_content() for n in retriever.retrieve(CATS[0])]
+
+    assert retrieve() == [REVENUE]
+    with patch.object(HybridRetriever, "_build_bm25_retriever", return_value=None):
+        assert retrieve() == [REVENUE]
+
+
+@pytest.mark.asyncio
+async def test_only_faiss_indexes_are_filtered_in_the_retriever():
+    """A FAISS index is filtered by HybridRetriever; Qdrant filters in its store."""
+    store = await faiss_store_with_docs()
+    assert store._filters_in_vector_store("filter_index") is False
+    assert QdrantVectorStoreHandler(BagOfWordsEmbedding())._filters_in_vector_store(
+        "filter_index"
+    )

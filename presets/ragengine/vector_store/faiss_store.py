@@ -27,6 +27,16 @@ class FaissVectorStoreHandler(BaseVectorStore):
         super().__init__(embed_model, use_rwlock=True)
         self.dimension = self.embed_model.get_embedding_dimension()
 
+    def _vector_scores_are_distances(self, index_name: str) -> bool:
+        # Indexes created here use IndexFlatL2, which returns squared L2
+        # distances. Indexes loaded from llama-index's JSON format use a
+        # SimpleVectorStore, which returns similarities.
+        vector_store = self.index_map[index_name].vector_store
+        return (
+            isinstance(vector_store, FaissVectorStore)
+            and vector_store.client.metric_type == faiss.METRIC_L2
+        )
+
     def _filters_in_vector_store(self, index_name: str) -> bool:
         # llama-index's FAISS stores raise on metadata filters. An index
         # loaded from llama-index's JSON format uses a SimpleVectorStore,

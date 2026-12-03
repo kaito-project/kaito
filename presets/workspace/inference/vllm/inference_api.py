@@ -13,6 +13,7 @@
 
 import argparse
 import collections
+import json
 import logging
 import os
 import socket
@@ -20,23 +21,24 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import get_args
 
-import psutil
 import rate_limit
 import uvloop
 import vllm.entrypoints.launchers.api_server.entry as api_server_entry
 import vllm.entrypoints.launchers.cli_args as launcher_cli_args
-import yaml
 from _workarounds import model_asset_prefetch
 from huggingface_hub import HfFileSystem, scan_cache_dir
+from kaito_inference_config import KaitoInferenceConfig
 from prometheus_client import CONTENT_TYPE_LATEST, Gauge, generate_latest
+from vllm.config.lora import MaxLoRARanks
 from vllm.entrypoints.openai.models.protocol import LoRAModulePath
+from vllm.lora.peft_helper import PEFTHelper
 from vllm.utils.argparse_utils import FlexibleArgumentParser
 from vllm.v1.metrics.prometheus import get_prometheus_registry
+from vllm_kv_transfer import configure_kv_transfer_and_lmcache, is_cpu_runtime
 
 # Initialize logger
 logger = logging.getLogger(__name__)
@@ -103,7 +105,7 @@ class KAITOArgumentParser(argparse.ArgumentParser):
             "--kaito-kv-cache-cpu-memory-utilization",
             type=float,
             default=None,
-            help="KV cache CPU memory utilization. Defaults to 0.5 when neither this flag nor the kaito config file set it.",
+            help="GPU KV cache offload utilization of CPU memory. Defaults to 0.5 on GPU when neither this flag nor the kaito config file set it. Ignored on CPU runtimes.",
         )
         self.add_argument(
             "--kaito-disable-rate-limit",
@@ -133,10 +135,12 @@ class KAITOArgumentParser(argparse.ArgumentParser):
         engine_default_args = {
             "model": "/workspace/vllm/weights",
             "cpu_offload_gb": 0,
-            "gpu_memory_utilization": get_max_gpu_memory_utilization(),
             "disable_log_stats": False,
             "uvicorn_log_level": "error",
         }
+        # Resolve the implicit memory budget only after CLI/YAML device parsing.
+        # None is a sentinel; explicit utilization values bypass the GPU probe.
+        engine_default_args["gpu_memory_utilization"] = None
         self.vllm_parser.set_defaults(**engine_default_args)
 
     def parse_args(self, *args, **kwargs):
@@ -145,8 +149,12 @@ class KAITOArgumentParser(argparse.ArgumentParser):
         runtime_args = args[1]  # Remaining args
 
         # Load KAITO config
+        kaito_args.kaito_config_vllm_keys = set()
         if kaito_args.kaito_config_file:
-            file_config = KaitoConfig.from_yaml(kaito_args.kaito_config_file)
+            # Defer the offload default until the runtime device is known.
+            file_config = KaitoInferenceConfig.from_yaml(
+                kaito_args.kaito_config_file, default_cpu_memory_utilization=None
+            )
             if kaito_args.kaito_max_probe_steps is None:
                 kaito_args.kaito_max_probe_steps = file_config.max_probe_steps
             if kaito_args.kaito_kv_cache_cpu_memory_utilization is None:
@@ -155,15 +163,38 @@ class KAITOArgumentParser(argparse.ArgumentParser):
                 )
 
             for key, value in file_config.vllm.items():
+                kaito_args.kaito_config_vllm_keys.add(str(key).replace("_", "-"))
                 runtime_args.append(f"--{key}")
                 runtime_args.append(str(value))
 
-        # Apply CLI default only after file-config merging so the YAML can
-        # override an unspecified CLI value.
-        if kaito_args.kaito_kv_cache_cpu_memory_utilization is None:
+        if _expected_adapters():
+            # None marks LoRA sizing the user did not set, so it can be derived
+            # from the adapters without overriding explicit CLI or config values.
+            saved = {
+                dest: self.vllm_parser.get_default(dest) for dest in _LORA_SIZING_ARGS
+            }
+            self.vllm_parser.set_defaults(**dict.fromkeys(_LORA_SIZING_ARGS))
+            try:
+                vllm_args = self.vllm_parser.parse_args(runtime_args, **kwargs)
+            finally:
+                self.vllm_parser.set_defaults(**saved)
+        else:
+            vllm_args = self.vllm_parser.parse_args(runtime_args, **kwargs)
+        if vllm_args.gpu_memory_utilization is None:
+            # Despite its name, this is also the native CPU memory budget.
+            # vLLM 0.25.1's 0.92 default can exceed available RAM; leave OS and
+            # startup headroom without overriding explicit CLI/YAML settings.
+            vllm_args.gpu_memory_utilization = (
+                0.8 if is_cpu_runtime(vllm_args) else get_max_gpu_memory_utilization()
+            )
+        # This is a GPU-to-host offload default, not a native CPU KV cache
+        # budget. Apply it after config merging, and only for GPU inference.
+        if (
+            not is_cpu_runtime(vllm_args)
+            and kaito_args.kaito_kv_cache_cpu_memory_utilization is None
+        ):
             kaito_args.kaito_kv_cache_cpu_memory_utilization = 0.5
 
-        vllm_args = self.vllm_parser.parse_args(runtime_args, **kwargs)
         # Merge KAITO and vLLM args
         return argparse.Namespace(**vars(kaito_args), **vars(vllm_args))
 
@@ -171,34 +202,6 @@ class KAITOArgumentParser(argparse.ArgumentParser):
         super().print_help(file)
         print("\norignal vLLM server arguments:\n")
         self.vllm_parser.print_help(file)
-
-
-@dataclass
-class KaitoConfig:
-    # Extra arguments for the vllm serving server, will be forwarded to the vllm server.
-    # This should be in key-value format.
-    vllm: dict[str, Any]
-
-    # Maximum number of steps to find the max available seq len fitting in the GPU memory.
-    max_probe_steps: int
-
-    # Optional: CPU memory utilization for the vllm engine in kv cache offload mode. (default: 0.5, set to 0 to disable)
-    kv_cache_cpu_memory_utilization: float
-
-    @staticmethod
-    def from_yaml(yaml_file: str) -> "KaitoConfig":
-        with open(yaml_file) as file:
-            config_data = yaml.safe_load(file)
-        return KaitoConfig(
-            vllm=config_data.get("vllm", {}),
-            max_probe_steps=config_data.get("max_probe_steps", 6),
-            kv_cache_cpu_memory_utilization=config_data.get(
-                "kv_cache_cpu_memory_utilization", 0.5
-            ),
-        )
-
-    def to_yaml(self) -> str:
-        return yaml.dump(self.__dict__)
 
 
 def _model_repo_path(model_id: str | None, cache_dir: str) -> str | None:
@@ -443,6 +446,189 @@ def load_lora_adapters(adapters_dir: str) -> LoRAModulePath | None:
     return lora_list
 
 
+_LORA_SIZING_ARGS = ("max_loras", "max_lora_rank")
+
+# Comma-separated adapter names declared on the workspace, set by the operator.
+EXPECTED_ADAPTERS_ENV = "KAITO_EXPECTED_ADAPTERS"
+
+
+class LoRAAdapterError(Exception):
+    """The LoRA adapter setup cannot be served.
+
+    adapter names the declared adapter at fault, if any; only those failures
+    write a termination message.
+    """
+
+    def __init__(self, message: str, adapter: str | None = None):
+        if adapter is not None:
+            message = f"adapter {json.dumps(adapter)}: {message}"
+        super().__init__(message)
+        self.adapter = adapter
+
+
+# The controller maps a termination message starting with "<reason>:" to this
+# Workspace InferenceReady reason. Consumers key on it, so it must not change.
+LORA_ADAPTER_INVALID_REASON = "LoRAAdapterInvalid"
+TERMINATION_LOG_PATH = "/dev/termination-log"
+# Kubernetes keeps at most 4096 bytes of a termination message.
+_TERMINATION_MESSAGE_MAX_BYTES = 4096
+
+
+def configure_lora_adapters_or_exit(args: argparse.Namespace) -> None:
+    """Run configure_lora_adapters, exiting with status 1 on error.
+
+    An unusable declared adapter also writes a termination message, so the
+    controller reports it as LoRAAdapterInvalid.
+    """
+    try:
+        configure_lora_adapters(args)
+    except LoRAAdapterError as exc:
+        logger.error("LoRA adapter preflight failed: %s", exc)
+        if exc.adapter is not None:
+            message = " ".join(f"{LORA_ADAPTER_INVALID_REASON}: {exc}".splitlines())
+            message = message.encode("utf-8")[:_TERMINATION_MESSAGE_MAX_BYTES].decode(
+                "utf-8", errors="ignore"
+            )
+            try:
+                with open(TERMINATION_LOG_PATH, "w", encoding="utf-8") as f:
+                    f.write(message)
+            except OSError as write_exc:
+                logger.warning("Cannot write %s: %s", TERMINATION_LOG_PATH, write_exc)
+        sys.exit(1)
+
+
+def _expected_adapters() -> list[str]:
+    raw = os.environ.get(EXPECTED_ADAPTERS_ENV, "")
+    return [name.strip() for name in raw.split(",") if name.strip()]
+
+
+def _accepted_lora_ranks() -> tuple[int, ...]:
+    ranks = tuple(sorted(r for r in get_args(MaxLoRARanks) if isinstance(r, int)))
+    if not ranks:
+        # MaxLoRARanks is no longer a Literal of ints in this vLLM version.
+        raise LoRAAdapterError(
+            "cannot read the accepted max-lora-rank values from vLLM; set max-lora-rank in the inference config"
+        )
+    return ranks
+
+
+def _effective_rank(name: str, config: dict) -> int:
+    """Return the highest rank in the adapter, as vLLM checks it on load."""
+    try:
+        helper = PEFTHelper.from_dict(config)
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise LoRAAdapterError(
+            f"invalid adapter_config.json: {exc}", adapter=name
+        ) from None
+    return max([helper.r, *helper.rank_pattern.values()])
+
+
+def _round_lora_rank(name: str, rank: int) -> int:
+    accepted_ranks = _accepted_lora_ranks()
+    for accepted in accepted_ranks:
+        if rank <= accepted:
+            return accepted
+    raise LoRAAdapterError(
+        f"rank {rank} exceeds the maximum supported LoRA rank {accepted_ranks[-1]}",
+        adapter=name,
+    )
+
+
+def _read_adapter_rank(adapters_dir: str, name: str) -> int:
+    if name in (".", "..") or os.path.basename(name) != name:
+        raise LoRAAdapterError("invalid adapter name", adapter=name)
+    adapter_path = os.path.join(adapters_dir, name)
+    if not os.path.isdir(adapter_path):
+        raise LoRAAdapterError(f"directory {adapter_path} is missing", adapter=name)
+    if not os.listdir(adapter_path):
+        raise LoRAAdapterError(f"directory {adapter_path} is empty", adapter=name)
+    config_path = os.path.join(adapter_path, "adapter_config.json")
+    try:
+        with open(config_path, encoding="utf-8") as f:
+            config = json.load(f)
+    except FileNotFoundError:
+        raise LoRAAdapterError(f"{config_path} is missing", adapter=name) from None
+    except (OSError, ValueError) as exc:
+        raise LoRAAdapterError(
+            f"cannot parse {config_path}: {exc}", adapter=name
+        ) from None
+    if not isinstance(config, dict):
+        raise LoRAAdapterError(
+            f"{config_path} must contain a JSON object", adapter=name
+        )
+    return _effective_rank(name, config)
+
+
+def configure_lora_adapters(args: argparse.Namespace) -> None:
+    """Set args.lora_modules and, for declared adapters, LoRA sizing.
+
+    Declared adapters (KAITO_EXPECTED_ADAPTERS) are registered as
+    '<served-model-name>/<adapter>', and any unusable one raises
+    LoRAAdapterError so the pod never becomes Ready. Without declared adapters,
+    adapters are discovered from the adapter directory under their bare names.
+    """
+    expected = _expected_adapters()
+    if not expected:
+        if args.lora_modules is None:
+            args.lora_modules = load_lora_adapters(args.kaito_adapters_dir)
+        return
+
+    if args.lora_modules is not None:
+        raise LoRAAdapterError(
+            "lora-modules must not be set when the workspace declares adapters; "
+            "KAITO registers them"
+        )
+    if "served-model-name" in getattr(args, "kaito_config_vllm_keys", set()):
+        raise LoRAAdapterError(
+            "served-model-name must not be set in the inference config when the "
+            "workspace declares adapters; adapter IDs are prefixed with it"
+        )
+    served = args.served_model_name
+    if isinstance(served, str):
+        served = [served]
+    if not served or not served[0]:
+        raise LoRAAdapterError(
+            "served-model-name is required when the workspace declares adapters"
+        )
+    base_name = served[0]
+
+    adapters_dir = args.kaito_adapters_dir
+    ranks = {name: _read_adapter_rank(adapters_dir, name) for name in expected}
+
+    extra = sorted(
+        entry
+        for entry in os.listdir(adapters_dir)
+        if entry not in ranks and os.path.isdir(os.path.join(adapters_dir, entry))
+    )
+    if extra:
+        logger.warning("Ignoring undeclared adapter directories: %s", ", ".join(extra))
+
+    max_name = max(ranks, key=ranks.get)
+    max_rank = ranks[max_name]
+    if args.max_loras is None:
+        args.max_loras = len(expected)
+    if args.max_lora_rank is None:
+        args.max_lora_rank = _round_lora_rank(max_name, max_rank)
+    elif max_rank > args.max_lora_rank:
+        raise LoRAAdapterError(
+            f"rank {max_rank} exceeds max-lora-rank {args.max_lora_rank}",
+            adapter=max_name,
+        )
+
+    args.lora_modules = [
+        LoRAModulePath(
+            name=f"{base_name}/{name}", path=os.path.join(adapters_dir, name)
+        )
+        for name in expected
+    ]
+    logger.info(
+        "Registering LoRA adapters %s (max_loras=%s, max_lora_rank=%s)",
+        ", ".join(f"{base_name}/{name}" for name in expected),
+        args.max_loras,
+        args.max_lora_rank,
+    )
+
+
 # Snippet executed in a throwaway subprocess to read GPU memory.
 # torch.cuda.mem_get_info reports per-slice memory correctly under MIG (unlike
 # NVML/pynvml, which fails with NVMLError_NoPermission or reports the parent
@@ -510,54 +696,6 @@ def get_max_gpu_memory_utilization(device_index: int = 0) -> float:
     return gpu_memory_utilization
 
 
-def set_kv_transfer_config_if_applicable(args: argparse.Namespace) -> None:
-    """
-    Set KV transfer config and optionally enable KV cache offloading to CPU RAM.
-    - When KAITO_INFERENCE_ROLE is set: use NixlConnector (kv_both + fail policy).
-    - When kaito_kv_cache_cpu_memory_utilization is set: use LMCacheConnectorV1 with CPU offload.
-    """
-    # Configure kv_transfer_config for P/D disaggregation using NixlConnector.
-    inference_role = os.environ.get("KAITO_INFERENCE_ROLE", "")
-    if args.kv_transfer_config is None and inference_role in ("prefill", "decode"):
-        args.kv_transfer_config = {
-            "kv_connector": "NixlConnector",
-            "kv_role": "kv_both",
-            "kv_load_failure_policy": "fail",
-        }
-
-    if (
-        args.kaito_kv_cache_cpu_memory_utilization is None
-        or args.kaito_kv_cache_cpu_memory_utilization <= 0
-    ):
-        logger.info(
-            "kv_cache_cpu_memory_utilization is not set, do not use KV cache offload to CPU RAM."
-        )
-        return
-
-    os.environ["LMCACHE_CHUNK_SIZE"] = "256"
-    os.environ["LMCACHE_LOCAL_CPU"] = "True"
-    available_memory_gb = (
-        psutil.virtual_memory().total - psutil.virtual_memory().used
-    ) / (1024**3)
-    logger.info(
-        f"Offload KV cache to CPU RAM, size limit: {available_memory_gb} * {args.kaito_kv_cache_cpu_memory_utilization} GB split among {args.tensor_parallel_size} GPUs"
-    )
-
-    # When using tensor parallelism, the KV cache CPU memory allocation must be divided evenly
-    # across all GPUs. Each GPU should only allocate its portion (1/tensor_parallel_size) of the
-    # total available CPU memory to prevent OOM.
-    os.environ["LMCACHE_MAX_LOCAL_CPU_SIZE"] = (
-        f"{available_memory_gb * args.kaito_kv_cache_cpu_memory_utilization / args.tensor_parallel_size}"
-    )
-
-    # Default to LMCacheConnectorV1 when CPU offload is enabled but no kv_transfer_config set.
-    if args.kv_transfer_config is None:
-        args.kv_transfer_config = {
-            "kv_connector": "LMCacheConnectorV1",
-            "kv_role": "kv_both",
-        }
-
-
 def configure_middlewares(args: argparse.Namespace) -> None:
     """Register KAITO middleware according to the parsed opt-out flags."""
     args.middleware = list(args.middleware or [])
@@ -575,33 +713,35 @@ def configure_middlewares(args: argparse.Namespace) -> None:
         args.middleware.append("rate_limit.RateLimitMiddleware")
 
 
+def _wrap_build_and_serve(hook):
+    """Chain a pre-serve hook onto api_server_entry.build_and_serve.
+
+    hook(engine_client) runs after the engine is built (so
+    engine_client.vllm_config is fully resolved) but before uvicorn
+    starts accepting requests. Each wrap becomes the outermost layer, so
+    the most recently registered hook runs first. All other arguments are
+    forwarded unchanged so the wrapper keeps working when vLLM extends the
+    build_and_serve signature.
+    """
+    prev = api_server_entry.build_and_serve
+
+    async def wrapped(engine_client, *args, **kwargs):
+        hook(engine_client)
+        return await prev(engine_client, *args, **kwargs)
+
+    api_server_entry.build_and_serve = wrapped
+
+
 if __name__ == "__main__":
     parser = KAITOArgumentParser(description="KAITO wrapper of vLLM serving server")
     args = parser.parse_args()
 
     # set LoRA adapters
-    if args.lora_modules is None:
-        args.lora_modules = load_lora_adapters(args.kaito_adapters_dir)
+    configure_lora_adapters_or_exit(args)
 
-    set_kv_transfer_config_if_applicable(args)
+    configure_kv_transfer_and_lmcache(args)
 
     logger.info(f"Starting server on port {args.port}")
-
-    def _wrap_build_and_serve(hook):
-        """Chain a pre-serve hook onto api_server_entry.build_and_serve.
-
-        hook(engine_client) runs after the engine is built (so
-        engine_client.vllm_config is fully resolved) but before uvicorn
-        starts accepting requests. Multiple wraps compose in registration
-        order.
-        """
-        prev = api_server_entry.build_and_serve
-
-        async def wrapped(engine_client, listen_address, sock, bargs, **kw):
-            hook(engine_client)
-            return await prev(engine_client, listen_address, sock, bargs, **kw)
-
-        api_server_entry.build_and_serve = wrapped
 
     # Always start the download monitor so both metrics are always exposed.
     # For local model paths _run returns 0 immediately; for HF repo IDs it
@@ -685,6 +825,20 @@ if __name__ == "__main__":
         )
 
     _wrap_build_and_serve(_configure_runtime_limits)
+
+    def _publish_resolved_tokenizer(engine_client):
+        # For Run:ai URIs vLLM sets model_config.tokenizer to the local
+        # directory it pulled the tokenizer into.
+        try:
+            # Imported here so a broken benchmark script cannot stop serving.
+            from benchmark_entrypoint import publish_resolved_tokenizer
+
+            publish_resolved_tokenizer(engine_client.vllm_config.model_config.tokenizer)
+        except Exception:
+            # The benchmark falls back to its other sources; never block serving.
+            logger.warning("Failed to publish resolved tokenizer", exc_info=True)
+
+    _wrap_build_and_serve(_publish_resolved_tokenizer)
     configure_middlewares(args)
 
     model_asset_prefetch.prefetch_model_assets(args)

@@ -16,6 +16,7 @@ package utils
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/awslabs/operatorpkg/status"
@@ -64,6 +65,13 @@ func GetAllValidNodeClaims(ctx context.Context, workspaceObj *v1beta1.Workspace)
 	ls := labels.Set{
 		v1beta1.LabelWorkspaceName:      workspaceObj.Name,
 		v1beta1.LabelWorkspaceNamespace: workspaceObj.Namespace,
+	}
+	// The karpenter provisioner labels NodeClaims via its NodePool template.
+	if os.Getenv("TEST_SUITE") == "azkarpenter" {
+		ls = labels.Set{
+			v1beta1.LabelKarpenterWorkspaceName:      workspaceObj.Name,
+			v1beta1.LabelKarpenterWorkspaceNamespace: workspaceObj.Namespace,
+		}
 	}
 
 	err := TestingCluster.KubeClient.List(ctx, nodeClaimList, &client.MatchingLabelsSelector{Selector: ls.AsSelector()})

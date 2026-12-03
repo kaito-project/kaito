@@ -1,0 +1,82 @@
+schemaVersion: 1
+benchmark:
+  dataset: openai/gsm8k
+  datasetRevision: 740312add88f781978c0658806c59bc2815b9866
+  split: test
+  evaluator: lm-eval
+  evaluatorVersion: 0.4.13
+  task: gsm8k
+  metric: exact_match,flexible-extract
+  sampleSelection:
+    strategy: first
+    count: 128
+  promptTokenReserve: 2048
+  defaultProfile: chat-thinking-v1
+
+profiles:
+  chat-nonthinking-v1:
+    applyChatTemplate: true
+    fewshotAsMultiturn: false
+    temperature: 0
+    maxGenTokens: 8192
+    stopSequences:
+      - "</s>"
+      - "<|im_end|>"
+  chat-thinking-v1:
+    applyChatTemplate: true
+    fewshotAsMultiturn: false
+    temperature: 0
+    maxGenTokens: 8192
+    chatTemplateKwargs:
+      enable_thinking: true
+    stopSequences:
+      - "</s>"
+      - "<|im_end|>"
+  chat-thinking-high-v1:
+    applyChatTemplate: true
+    fewshotAsMultiturn: false
+    temperature: 0
+    maxGenTokens: 8192
+    chatTemplateKwargs:
+      enable_thinking: true
+      reasoning_effort: high
+    stopSequences:
+      - "</s>"
+      - "<|im_end|>"
+  mistral-nonthinking-v1:
+    applyChatTemplate: true
+    fewshotAsMultiturn: false
+    temperature: 0
+    maxGenTokens: 8192
+    requestKwargs:
+      reasoning_effort: none
+    stopSequences:
+      - "</s>"
+      - "<|im_end|>"
+
+modelProfileOverrides:
+  # Thinking can exhaust the 8192-token budget before these models emit a final
+  # answer. Non-thinking reduces empty responses in the bounded GSM8K evaluation.
+  google/gemma-4-12B-it: chat-nonthinking-v1
+  google/gemma-4-26B-A4B-it: chat-nonthinking-v1
+  # GLM-5.3 defaults to max reasoning, which frequently exhausts the 8192-token
+  # generation budget before emitting a final answer. High effort avoids those empty responses.
+  zai-org/GLM-5.3: chat-thinking-high-v1
+  # High reasoning effort produced many empty responses within the bounded
+  # evaluator; none completed every sample and scored higher on both A100 and H100.
+  mistralai/Mistral-Medium-3.5-128B: mistral-nonthinking-v1
+
+execution:
+  numConcurrent: 16
+  requestTimeoutSeconds: 300
+  timeoutSeconds: 1200
+  maxRetries: 2
+
+modelExecutionOverrides:
+  mistralai/Mistral-Medium-3.5-128B:
+    numConcurrent: 32
+
+comparison:
+  defaultMaxRegression: 0.05
+  maxRegressionOverrides: {}
+  requireBaselines: false

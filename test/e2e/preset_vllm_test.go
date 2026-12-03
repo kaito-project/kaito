@@ -15,6 +15,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,9 +42,9 @@ import (
 
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
-	kaitoutils "github.com/kaito-project/kaito/pkg/utils"
-	"github.com/kaito-project/kaito/pkg/utils/consts"
-	controllers "github.com/kaito-project/kaito/pkg/workspace/controllers"
+	workspacecontroller "github.com/kaito-project/kaito/internal/controller/workspace"
+	"github.com/kaito-project/kaito/internal/k8s/resources"
+	"github.com/kaito-project/kaito/internal/manifests"
 	"github.com/kaito-project/kaito/test/e2e/utils"
 )
 
@@ -52,49 +53,124 @@ var _ = Describe("Workspace Preset on vllm runtime", func() {
 		loadTestEnvVars()
 	})
 
-	// MRI and InferenceSet tests run first so they are not interrupted by
-	// slow/flaky GPU-provisioning timeouts in the preset workspace tests below.
-	It("should perform P/D disaggregated inference with KV cache transfer successfully", Serial, utils.GinkgoLabelFastCheck, func() {
-		// Fail early if Istio CRDs are not installed
-		Expect(isIstioCRDAvailable()).To(BeTrue(), "Istio CRDs must be available for P/D traffic validation")
+	// The P/D and BBR specs both mutate shared gateway state (listeners and
+	// HTTPRoutes on default/inference-gateway, and the BBR release in the
+	// default namespace), so they must never run concurrently. Ordered runs
+	// them back to back on one Ginkgo process while the other processes keep
+	// running the remaining specs; Serial would instead defer them until all
+	// other specs finish, leaving those processes idle. SpecPriority starts
+	// this longest execution unit first so it neither forms the tail of the
+	// suite nor gets skipped by --fail-fast after a later GPU-provisioning flake.
+	Context("with the shared inference gateway", Ordered, ContinueOnFailure, SpecPriority(100), func() {
+		It("should perform P/D disaggregated inference with KV cache transfer successfully", utils.GinkgoLabelFastCheck, func() {
+			// Fail early if Istio CRDs are not installed
+			Expect(isIstioCRDAvailable()).To(BeTrue(), "Istio CRDs must be available for P/D traffic validation")
 
-		// Uses the same MRI creation as existing test but adds P/D validation
-		mriObj := createGemma4MultiRoleInference()
-		defer cleanupResourcesForMultiRoleInference(mriObj)
+			// Uses the same MRI creation as existing test but adds P/D validation
+			mriObj := createGemma4MultiRoleInference()
+			defer cleanupResourcesForMultiRoleInference(mriObj)
 
-		validateMultiRoleInferenceChildInferenceSets(mriObj)
+			validateMultiRoleInferenceChildInferenceSets(mriObj)
 
-		childInferenceSets := getMultiRoleInferenceChildInferenceSets(mriObj)
-		roleReplicas := map[string]int32{}
-		for _, role := range mriObj.Spec.Roles {
-			if role.Replicas != nil {
-				roleReplicas[string(role.Type)] = *role.Replicas
+			childInferenceSets := getMultiRoleInferenceChildInferenceSets(mriObj)
+			roleReplicas := map[string]int32{}
+			for _, role := range mriObj.Spec.Roles {
+				if role.Replicas != nil {
+					roleReplicas[string(role.Type)] = *role.Replicas
+				}
 			}
-		}
-		for i := range childInferenceSets {
-			is := &childInferenceSets[i]
-			validateInferenceSetStatus(is)
-			roleName, ok := is.Labels[kaitov1alpha1.LabelInferenceRole]
-			Expect(ok).To(BeTrue(), "InferenceSet %s should have role label %s", is.Name, kaitov1alpha1.LabelInferenceRole)
-			Expect(roleReplicas).To(HaveKey(roleName), "InferenceSet %s has unexpected role %s", is.Name, roleName)
-			expectedReplicas := roleReplicas[roleName]
-			validateInferenceSetReplicas(is, expectedReplicas)
-			validateInferenceSetBenchmarkCompleted(is)
-		}
+			for i := range childInferenceSets {
+				is := &childInferenceSets[i]
+				validateInferenceSetStatus(is)
+				roleName, ok := is.Labels[kaitov1alpha1.LabelInferenceRole]
+				Expect(ok).To(BeTrue(), "InferenceSet %s should have role label %s", is.Name, kaitov1alpha1.LabelInferenceRole)
+				Expect(roleReplicas).To(HaveKey(roleName), "InferenceSet %s has unexpected role %s", is.Name, roleName)
+				expectedReplicas := roleReplicas[roleName]
+				validateInferenceSetReplicas(is, expectedReplicas)
+				validateInferenceSetBenchmarkCompleted(is)
+			}
 
-		validateMultiRoleInferenceGWIEResources(mriObj)
-		validateMultiRoleInferenceStatus(mriObj)
+			validateMultiRoleInferenceGWIEResources(mriObj)
+			validateMultiRoleInferenceStatus(mriObj)
 
-		// P/D-specific validations (require Istio)
-		validateMultiRoleInferenceEPPReady(mriObj)
-		validateMultiRoleInferenceEPPKVCacheScorer(mriObj)
-		validateMultiRoleInferenceDestinationRule(mriObj)
-		validateMultiRoleInferenceChatCompletions(mriObj)
-		validateMultiRoleInferenceKVEvents(mriObj)
-		validateMultiRoleInferencePDDisaggregation(mriObj)
+			// P/D-specific validations (require Istio)
+			validateMultiRoleInferenceEPPReady(mriObj)
+			validateMultiRoleInferenceEPPKVCacheScorer(mriObj)
+			validateMultiRoleInferenceDestinationRule(mriObj)
+			validateMultiRoleInferenceChatCompletions(mriObj)
+			validateMultiRoleInferenceKVEvents(mriObj)
+			validateMultiRoleInferencePDDisaggregation(mriObj)
+		})
+
+		It("should create a Gemma 3 InferenceSet with preset public mode and validate BBR routing", utils.GinkgoLabelFastCheck, func() {
+			Expect(isIstioCRDAvailable()).To(BeTrue(), "Istio CRDs must be available for BBR routing validation")
+
+			numOfReplicas := 1
+			inferenceSetObj := createGemma4InferenceSetWithPresetPublicModeAndVLLM(numOfReplicas)
+			DeferCleanup(func() {
+				cleanupResourcesForInferenceSet(inferenceSetObj)
+			})
+
+			validateInferenceSetStatus(inferenceSetObj)
+			validateInferenceSetReplicas(inferenceSetObj, int32(numOfReplicas))
+
+			// Validate NodePool shape and isolation for each child workspace (karpenter only)
+			if nodeProvisionerName == "azkarpenter" {
+				validateInferenceSetNodePools(inferenceSetObj, numOfReplicas)
+			}
+
+			validateInferenceSetBenchmarkCompleted(inferenceSetObj)
+			validateGatewayAPIInferenceExtensionResources(inferenceSetObj)
+
+			// --- BBR (Body-Based Routing) validation ---
+			// vLLM serves the InferenceSet name as the OpenAI-compatible model id
+			// (see pkg/model/interface.go buildVLLMInferenceCommand: when the
+			// workspace has WorkspaceCreatedByInferenceSetLabel, served-model-name
+			// is set to the InferenceSet name). BBR mirrors the request body's
+			// "model" field into the X-Gateway-Model-Name header, so both the
+			// HTTPRoute header match and the request payload must use this name.
+			modelName := inferenceSetObj.Name
+			inferencePoolName := manifests.InferencePoolName(inferenceSetObj.Name)
+
+			// findWorkspacePod locates a running pod belonging to a child Workspace
+			// created by the InferenceSet, using the correct label selector.
+			findWorkspacePod := func() (string, string, string) {
+				wsList := &kaitov1beta1.WorkspaceList{}
+				var podName, containerName, namespace string
+				Eventually(func() bool {
+					err := utils.TestingCluster.KubeClient.List(ctx, wsList,
+						client.InNamespace(inferenceSetObj.Namespace),
+						client.MatchingLabels{kaitov1beta1.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name})
+					if err != nil || len(wsList.Items) == 0 {
+						return false
+					}
+					ws := &wsList.Items[0]
+					podList := &corev1.PodList{}
+					err = utils.TestingCluster.KubeClient.List(ctx, podList,
+						client.InNamespace(ws.Namespace),
+						client.MatchingLabels{kaitov1beta1.LabelWorkspaceName: ws.Name})
+					if err != nil || len(podList.Items) == 0 {
+						return false
+					}
+					for _, pod := range podList.Items {
+						if pod.Status.Phase == corev1.PodRunning {
+							podName = pod.Name
+							containerName = pod.Spec.Containers[0].Name
+							namespace = pod.Namespace
+							return true
+						}
+					}
+					return false
+				}, 5*time.Minute, utils.PollInterval).Should(BeTrue(),
+					"Should find a running workspace pod for InferenceSet %s", inferenceSetObj.Name)
+				return podName, containerName, namespace
+			}
+
+			validateBBRRouting(inferenceSetObj, modelName, inferencePoolName, findWorkspacePod)
+		})
 	})
 
-	It("should create a gemma-4-12B-it two-node workspace with preset public mode successfully", utils.GinkgoLabelFastCheck, func() {
+	It("should create a gemma-4-12B-it two-node workspace with preset public mode successfully", func() {
 		numOfNode := 2
 		workspaceObj := createGemma4_12BInstructWorkspaceWithPresetPublicModeAndVLLM(numOfNode)
 
@@ -117,7 +193,7 @@ var _ = Describe("Workspace Preset on vllm runtime", func() {
 		validateChatCompletionsEndpoint(workspaceObj)
 	})
 
-	It("should create a gpt-oss-20b workspace with preset public mode successfully", utils.GinkgoLabelFastCheck, func() {
+	It("should store and retrieve KV cache through LMCache MP on gpt-oss-20b", utils.GinkgoLabelFastCheck, func() {
 		numOfNode := 1
 		workspaceObj := createGPTOss20BWorkspaceWithPresetPublicModeAndVLLM(numOfNode)
 
@@ -137,7 +213,7 @@ var _ = Describe("Workspace Preset on vllm runtime", func() {
 		validateWorkspaceReadiness(workspaceObj)
 		validateWorkspaceBenchmarkCompleted(workspaceObj)
 		validateModelsEndpoint(workspaceObj)
-		validateChatCompletionsEndpoint(workspaceObj)
+		validateLMCacheMP(workspaceObj)
 	})
 
 	It("should create a qwen3.8-27b workspace with preset public mode successfully", utils.GinkgoLabelA100Required, func() {
@@ -239,7 +315,7 @@ var _ = Describe("Workspace Preset on vllm runtime", func() {
 		validateInferenceSetChatCompletionsEndpoint(childWS, inferenceSetObj.Name)
 	})
 
-	It("should create a XiaomiMiMo/MiMo-7B-Base InferenceSet with speculative decoding enabled", utils.GinkgoLabelFastCheck, utils.GinkgoLabelMinimumRequired, func() {
+	It("should create a XiaomiMiMo/MiMo-7B-Base InferenceSet with speculative decoding enabled", utils.GinkgoLabelMinimumRequired, func() {
 		// XiaomiMiMo/MiMo-7B-Base is in speculativeDecodingByPreset, so the
 		// InferenceSet -> child Workspace propagation path should inject the
 		// preset-tuned MTP configuration instead of the universal ngram
@@ -261,73 +337,6 @@ var _ = Describe("Workspace Preset on vllm runtime", func() {
 		validateWorkspaceReadiness(childWS)
 		validateInferenceSetModelsEndpoint(childWS, inferenceSetObj.Name)
 		validateInferenceSetChatCompletionsEndpoint(childWS, inferenceSetObj.Name)
-	})
-
-	It("should create a Gemma 3 InferenceSet with preset public mode and validate BBR routing", Serial, utils.GinkgoLabelFastCheck, func() {
-		Expect(isIstioCRDAvailable()).To(BeTrue(), "Istio CRDs must be available for BBR routing validation")
-
-		numOfReplicas := 1
-		inferenceSetObj := createGemma4InferenceSetWithPresetPublicModeAndVLLM(numOfReplicas)
-		DeferCleanup(func() {
-			cleanupResourcesForInferenceSet(inferenceSetObj)
-		})
-
-		validateInferenceSetStatus(inferenceSetObj)
-		validateInferenceSetReplicas(inferenceSetObj, int32(numOfReplicas))
-
-		// Validate NodePool shape and isolation for each child workspace (karpenter only)
-		if nodeProvisionerName == "azkarpenter" {
-			validateInferenceSetNodePools(inferenceSetObj, numOfReplicas)
-		}
-
-		validateInferenceSetBenchmarkCompleted(inferenceSetObj)
-		validateGatewayAPIInferenceExtensionResources(inferenceSetObj)
-
-		// --- BBR (Body-Based Routing) validation ---
-		// vLLM serves the InferenceSet name as the OpenAI-compatible model id
-		// (see pkg/model/interface.go buildVLLMInferenceCommand: when the
-		// workspace has WorkspaceCreatedByInferenceSetLabel, served-model-name
-		// is set to the InferenceSet name). BBR mirrors the request body's
-		// "model" field into the X-Gateway-Model-Name header, so both the
-		// HTTPRoute header match and the request payload must use this name.
-		modelName := inferenceSetObj.Name
-		inferencePoolName := kaitoutils.InferencePoolName(inferenceSetObj.Name)
-
-		// findWorkspacePod locates a running pod belonging to a child Workspace
-		// created by the InferenceSet, using the correct label selector.
-		findWorkspacePod := func() (string, string, string) {
-			wsList := &kaitov1beta1.WorkspaceList{}
-			var podName, containerName, namespace string
-			Eventually(func() bool {
-				err := utils.TestingCluster.KubeClient.List(ctx, wsList,
-					client.InNamespace(inferenceSetObj.Namespace),
-					client.MatchingLabels{consts.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name})
-				if err != nil || len(wsList.Items) == 0 {
-					return false
-				}
-				ws := &wsList.Items[0]
-				podList := &corev1.PodList{}
-				err = utils.TestingCluster.KubeClient.List(ctx, podList,
-					client.InNamespace(ws.Namespace),
-					client.MatchingLabels{kaitov1beta1.LabelWorkspaceName: ws.Name})
-				if err != nil || len(podList.Items) == 0 {
-					return false
-				}
-				for _, pod := range podList.Items {
-					if pod.Status.Phase == corev1.PodRunning {
-						podName = pod.Name
-						containerName = pod.Spec.Containers[0].Name
-						namespace = pod.Namespace
-						return true
-					}
-				}
-				return false
-			}, 5*time.Minute, utils.PollInterval).Should(BeTrue(),
-				"Should find a running workspace pod for InferenceSet %s", inferenceSetObj.Name)
-			return podName, containerName, namespace
-		}
-
-		validateBBRRouting(inferenceSetObj, modelName, inferencePoolName, findWorkspacePod)
 	})
 
 })
@@ -944,7 +953,7 @@ func getMultiRoleInferenceChildInferenceSets(mriObj *kaitov1alpha1.MultiRoleInfe
 // validateMultiRoleInferenceGWIEResources validates the MRI-owned InferencePool
 // Flux resources (OCIRepository + HelmRelease) are ready.
 func validateMultiRoleInferenceGWIEResources(mriObj *kaitov1alpha1.MultiRoleInference) {
-	poolName := kaitoutils.InferencePoolName(mriObj.Name)
+	poolName := manifests.InferencePoolName(mriObj.Name)
 
 	By("Checking MRI-owned Flux OCIRepository is Ready", func() {
 		Eventually(func() bool {
@@ -957,7 +966,7 @@ func validateMultiRoleInferenceGWIEResources(mriObj *kaitov1alpha1.MultiRoleInfe
 				return false
 			}
 			for _, cond := range ociRepository.Status.Conditions {
-				if cond.Type == consts.ConditionReady && cond.Status == metav1.ConditionTrue {
+				if cond.Type == resources.ConditionReady && cond.Status == metav1.ConditionTrue {
 					return true
 				}
 			}
@@ -977,7 +986,7 @@ func validateMultiRoleInferenceGWIEResources(mriObj *kaitov1alpha1.MultiRoleInfe
 				return false
 			}
 			for _, cond := range helmRelease.Status.Conditions {
-				if cond.Type == consts.ConditionReady && cond.Status == metav1.ConditionTrue {
+				if cond.Type == resources.ConditionReady && cond.Status == metav1.ConditionTrue {
 					return true
 				}
 			}
@@ -1058,10 +1067,10 @@ func validateMultiRoleInferenceChatCompletions(mriObj *kaitov1alpha1.MultiRoleIn
 // FeatureFlagEnableMultiRoleInferenceController, so by construction any MRI
 // workspace must satisfy all of the following:
 //
-//  1. StatefulSet pod spec has containerPort/kv-events=consts.PortKVCacheEvents.
+//  1. StatefulSet pod spec has containerPort/kv-events=manifests.PortKVCacheEvents.
 //  2. StatefulSet pod command contains --kv-events-config='{"enable_kv_cache_events":true}'.
 //  3. The child Workspace ClusterIP Service exposes a Service port named
-//     kv-events on consts.PortKVCacheEvents.
+//     kv-events on manifests.PortKVCacheEvents.
 //  4. vLLM logs contain the ZMQ publisher startup line, proving the process
 //     actually opened the socket (not just that the flag was passed).
 func validateMultiRoleInferenceKVEvents(mriObj *kaitov1alpha1.MultiRoleInference) {
@@ -1070,7 +1079,7 @@ func validateMultiRoleInferenceKVEvents(mriObj *kaitov1alpha1.MultiRoleInference
 		Expect(err).NotTo(HaveOccurred(), "Failed to create core client")
 
 		kvEventsFlag := `--kv-events-config='{"enable_kv_cache_events":true}'`
-		kvEventsPort := int32(consts.PortKVCacheEvents)
+		kvEventsPort := int32(manifests.PortKVCacheEvents)
 
 		// Look up all child Workspaces (prefill + decode) via the MRI parent label.
 		var childWorkspaces []kaitov1beta1.Workspace
@@ -1269,7 +1278,7 @@ func validateInferenceSetSpeculativeDecodingNGramInjected(inferenceSetObj *kaito
 			pods := &corev1.PodList{}
 			if err := utils.TestingCluster.KubeClient.List(ctx, pods,
 				client.InNamespace(inferenceSetObj.Namespace),
-				client.MatchingLabels{consts.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
+				client.MatchingLabels{kaitov1beta1.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
 			); err != nil {
 				return fmt.Errorf("list pods: %w", err)
 			}
@@ -1305,7 +1314,7 @@ func validateInferenceSetSpeculativeDecodingMTPInjected(inferenceSetObj *kaitov1
 			pods := &corev1.PodList{}
 			if err := utils.TestingCluster.KubeClient.List(ctx, pods,
 				client.InNamespace(inferenceSetObj.Namespace),
-				client.MatchingLabels{consts.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
+				client.MatchingLabels{kaitov1beta1.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
 			); err != nil {
 				return fmt.Errorf("list pods: %w", err)
 			}
@@ -1345,7 +1354,7 @@ func getFirstInferenceSetChildWorkspace(inferenceSetObj *kaitov1beta1.InferenceS
 			wsList := &kaitov1beta1.WorkspaceList{}
 			if err := utils.TestingCluster.KubeClient.List(ctx, wsList,
 				client.InNamespace(inferenceSetObj.Namespace),
-				client.MatchingLabels{consts.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
+				client.MatchingLabels{kaitov1beta1.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
 			); err != nil {
 				return false
 			}
@@ -1502,6 +1511,158 @@ func createGPTOss20BWorkspaceWithPresetPublicModeAndVLLM(numOfNode int) *kaitov1
 	return workspaceObj
 }
 
+// validateLMCacheMP verifies the native LMCache sidecar topology and its data path
+// by storing a long prompt in L1, restarting only vLLM, and confirming that replaying
+// the prompt reads cached chunks and reports external cache-hit tokens.
+func validateLMCacheMP(workspaceObj *kaitov1beta1.Workspace) {
+	const (
+		sidecarName     = "lmcache-mp-server"
+		writeMetricName = "lmcache_mp_l1_write_chunks_total"
+		readMetricName  = "lmcache_mp_l1_read_chunks_total"
+		hitMetricName   = "lmcache_mp_lookup_hit_tokens_total"
+	)
+
+	By("Validating the LMCache native sidecar topology", func() {
+		Eventually(func() error {
+			statefulSet := &appsv1.StatefulSet{}
+			if err := utils.TestingCluster.KubeClient.Get(ctx, client.ObjectKeyFromObject(workspaceObj), statefulSet); err != nil {
+				return err
+			}
+			for _, container := range statefulSet.Spec.Template.Spec.InitContainers {
+				if container.Name == sidecarName && container.RestartPolicy != nil &&
+					*container.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+					return nil
+				}
+			}
+			return fmt.Errorf("StatefulSet does not contain native sidecar %q", sidecarName)
+		}, 2*time.Minute, utils.PollInterval).Should(Succeed())
+	})
+
+	coreClient, err := utils.GetK8sClientset()
+	Expect(err).NotTo(HaveOccurred())
+	k8sConfig, err := utils.GetK8sConfig()
+	Expect(err).NotTo(HaveOccurred())
+	podName := workspaceObj.Name + "-0"
+	modelName := getModelName(string(workspaceObj.Inference.Preset.Name))
+
+	prefix := strings.Repeat("Kubernetes controllers continuously reconcile declared desired state with observed cluster state. ", 384)
+	payload, err := json.Marshal(map[string]any{
+		"model": modelName,
+		"messages": []map[string]string{{
+			"role":    "user",
+			"content": prefix + " Summarize the repeated statement in one sentence.",
+		}},
+		"max_tokens":  8,
+		"temperature": 0,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	encodedPayload := base64.StdEncoding.EncodeToString(payload)
+	requestCommand := fmt.Sprintf(
+		`printf '%%s' '%s' | base64 -d | curl -fsS --max-time 120 -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:5000/v1/chat/completions | grep -q '"object":"chat.completion'`,
+		encodedPayload,
+	)
+
+	execMain := func(command string) (string, error) {
+		execCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		return utils.ExecSync(execCtx, k8sConfig, coreClient, workspaceObj.Namespace, podName, corev1.PodExecOptions{
+			Command:   []string{"sh", "-c", command},
+			Container: workspaceObj.Name,
+			Stdout:    true,
+			Stderr:    true,
+		})
+	}
+	readMetric := func(name string) (float64, error) {
+		metrics, err := execMain("curl -fsS --max-time 10 http://127.0.0.1:8080/metrics")
+		if err != nil {
+			return 0, err
+		}
+		return sumPrometheusMetric(metrics, name)
+	}
+
+	writesBefore, err := readMetric(writeMetricName)
+	Expect(err).NotTo(HaveOccurred())
+	By("Populating LMCache L1 with a long prompt", func() {
+		Eventually(func() error {
+			_, err := execMain(requestCommand)
+			return err
+		}, 5*time.Minute, utils.PollInterval).Should(Succeed())
+		Eventually(func() float64 {
+			value, _ := readMetric(writeMetricName)
+			return value
+		}, 2*time.Minute, utils.PollInterval).Should(BeNumerically(">", writesBefore))
+	})
+
+	pod, err := coreClient.CoreV1().Pods(workspaceObj.Namespace).Get(ctx, podName, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	restartsBefore := int32(0)
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == workspaceObj.Name {
+			restartsBefore = status.RestartCount
+			break
+		}
+	}
+
+	By("Restarting vLLM while preserving the LMCache sidecar", func() {
+		_, _ = execMain("kill 1")
+		Eventually(func() bool {
+			pod, getErr := coreClient.CoreV1().Pods(workspaceObj.Namespace).Get(ctx, podName, metav1.GetOptions{})
+			if getErr != nil {
+				return false
+			}
+			for _, status := range pod.Status.ContainerStatuses {
+				if status.Name == workspaceObj.Name {
+					return status.RestartCount > restartsBefore && status.Ready
+				}
+			}
+			return false
+		}, 10*time.Minute, utils.PollInterval).Should(BeTrue())
+	})
+
+	readsBefore, err := readMetric(readMetricName)
+	Expect(err).NotTo(HaveOccurred())
+	hitsBefore, err := readMetric(hitMetricName)
+	Expect(err).NotTo(HaveOccurred())
+	By("Replaying the prompt from LMCache L1", func() {
+		Eventually(func() error {
+			_, err := execMain(requestCommand)
+			return err
+		}, 5*time.Minute, utils.PollInterval).Should(Succeed())
+		Eventually(func() bool {
+			reads, readErr := readMetric(readMetricName)
+			hits, hitErr := readMetric(hitMetricName)
+			return readErr == nil && hitErr == nil && reads > readsBefore && hits > hitsBefore
+		}, 2*time.Minute, utils.PollInterval).Should(BeTrue(), "LMCache must read chunks and report external hit tokens")
+	})
+}
+
+func sumPrometheusMetric(metrics, name string) (float64, error) {
+	found := false
+	total := 0.0
+	for line := range strings.SplitSeq(metrics, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 || (fields[0] != name && !strings.HasPrefix(fields[0], name+"{")) {
+			continue
+		}
+		value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse metric %s value %q: %w", name, fields[len(fields)-1], err)
+		}
+		total += value
+		found = true
+	}
+	if !found {
+		// LMCache registers some counters lazily on their first event. An absent
+		// counter therefore has the same initial value as an exported zero.
+		return 0, nil
+	}
+	return total, nil
+}
+
 func createNemotronNano9BStreamingWorkspaceWithPresetPublicModeAndVLLM(numOfNode int) *kaitov1beta1.Workspace {
 	workspaceObj := &kaitov1beta1.Workspace{}
 	By("Creating a workspace CR with NVIDIA-Nemotron-Nano-9B-v2 preset public mode and vLLM (streaming)", func() {
@@ -1524,7 +1685,7 @@ func validateInferenceSetNodePools(inferenceSetObj *kaitov1beta1.InferenceSet, n
 	err := utils.TestingCluster.KubeClient.List(ctx, workspaceList,
 		client.InNamespace(inferenceSetObj.Namespace),
 		client.MatchingLabels{
-			consts.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name,
+			kaitov1beta1.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name,
 		})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(workspaceList.Items).To(HaveLen(numOfReplicas),
@@ -1554,13 +1715,13 @@ func validateGatewayAPIInferenceExtensionResources(iObj *kaitov1beta1.InferenceS
 			ociRepository := &sourcev1.OCIRepository{}
 			err := utils.TestingCluster.KubeClient.Get(ctx, client.ObjectKey{
 				Namespace: iObj.Namespace,
-				Name:      kaitoutils.InferencePoolName(iObj.Name),
+				Name:      manifests.InferencePoolName(iObj.Name),
 			}, ociRepository, &client.GetOptions{})
 			if err != nil {
 				return false
 			}
 			for _, cond := range ociRepository.Status.Conditions {
-				if cond.Type == consts.ConditionReady && cond.Status == metav1.ConditionTrue {
+				if cond.Type == resources.ConditionReady && cond.Status == metav1.ConditionTrue {
 					return true
 				}
 			}
@@ -1573,13 +1734,13 @@ func validateGatewayAPIInferenceExtensionResources(iObj *kaitov1beta1.InferenceS
 			helmRelease := &helmv2.HelmRelease{}
 			err := utils.TestingCluster.KubeClient.Get(ctx, client.ObjectKey{
 				Namespace: iObj.Namespace,
-				Name:      kaitoutils.InferencePoolName(iObj.Name),
+				Name:      manifests.InferencePoolName(iObj.Name),
 			}, helmRelease, &client.GetOptions{})
 			if err != nil {
 				return false
 			}
 			for _, cond := range helmRelease.Status.Conditions {
-				if cond.Type == consts.ConditionReady && cond.Status == metav1.ConditionTrue {
+				if cond.Type == resources.ConditionReady && cond.Status == metav1.ConditionTrue {
 					return true
 				}
 			}
@@ -1612,7 +1773,7 @@ func validateWorkspaceBenchmarkCompleted(workspaceObj *kaitov1beta1.Workspace) {
 			if workspaceObj.Status.Performance == nil {
 				return false
 			}
-			m, ok := workspaceObj.Status.Performance.Metrics[controllers.BenchmarkMetricPeakTPM]
+			m, ok := workspaceObj.Status.Performance.Metrics[workspacecontroller.BenchmarkMetricPeakTPM]
 			if !ok {
 				return false
 			}
@@ -1695,7 +1856,7 @@ func validateInferenceSetBenchmarkCompleted(inferenceSetObj *kaitov1beta1.Infere
 			if inferenceSetObj.Status.Performance == nil {
 				return false
 			}
-			m, ok := inferenceSetObj.Status.Performance.Metrics[controllers.BenchmarkMetricAggregatedPeakTPM]
+			m, ok := inferenceSetObj.Status.Performance.Metrics[workspacecontroller.BenchmarkMetricAggregatedPeakTPM]
 			if !ok {
 				return false
 			}
@@ -1713,7 +1874,7 @@ func validateInferenceSetBenchmarkCompleted(inferenceSetObj *kaitov1beta1.Infere
 		Eventually(func() bool {
 			err := utils.TestingCluster.KubeClient.List(ctx, wsList,
 				client.InNamespace(inferenceSetObj.Namespace),
-				client.MatchingLabels{consts.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
+				client.MatchingLabels{kaitov1beta1.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
 			)
 			if err != nil {
 				return false
@@ -1745,7 +1906,7 @@ func validateInferenceSetBenchmarkCompleted(inferenceSetObj *kaitov1beta1.Infere
 		wsList := &kaitov1beta1.WorkspaceList{}
 		if err := utils.TestingCluster.KubeClient.List(ctx, wsList,
 			client.InNamespace(inferenceSetObj.Namespace),
-			client.MatchingLabels{consts.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
+			client.MatchingLabels{kaitov1beta1.WorkspaceCreatedByInferenceSetLabel: inferenceSetObj.Name},
 		); err != nil {
 			GinkgoWriter.Printf("WARNING: could not list child workspaces: %v\n", err)
 			return
@@ -1760,7 +1921,7 @@ func validateInferenceSetBenchmarkCompleted(inferenceSetObj *kaitov1beta1.Infere
 // validateMultiRoleInferenceEPPReady validates that the EPP deployment is running
 // with the disagg-profile-handler scheduling profile.
 func validateMultiRoleInferenceEPPReady(mriObj *kaitov1alpha1.MultiRoleInference) {
-	eppDeploymentName := kaitoutils.InferencePoolName(mriObj.Name) + "-epp"
+	eppDeploymentName := manifests.InferencePoolName(mriObj.Name) + "-epp"
 
 	By("Validating EPP deployment is available with disagg-profile-handler", func() {
 		coreClient, err := utils.GetK8sClientset()
@@ -1878,7 +2039,7 @@ func validateMultiRoleInferenceEPPReady(mriObj *kaitov1alpha1.MultiRoleInference
 // pod logs confirm the scorer was loaded. This ensures the default
 // EndpointPickerConfig wires up KV cache-aware routing end-to-end.
 func validateMultiRoleInferenceEPPKVCacheScorer(mriObj *kaitov1alpha1.MultiRoleInference) {
-	poolName := kaitoutils.InferencePoolName(mriObj.Name)
+	poolName := manifests.InferencePoolName(mriObj.Name)
 	eppDeploymentName := poolName + "-epp"
 
 	By("Validating EPP plugins ConfigMap contains kv-cache-utilization-scorer", func() {
@@ -2059,7 +2220,7 @@ func isIstioCRDAvailable() bool {
 // validateMultiRoleInferenceDestinationRule creates and validates a DestinationRule
 // for the EPP service with mode: SIMPLE and insecureSkipVerify: true.
 func validateMultiRoleInferenceDestinationRule(mriObj *kaitov1alpha1.MultiRoleInference) {
-	eppServiceName := kaitoutils.InferencePoolName(mriObj.Name) + "-epp"
+	eppServiceName := manifests.InferencePoolName(mriObj.Name) + "-epp"
 
 	By("Creating DestinationRule for EPP service", func() {
 		dr := &unstructured.Unstructured{}
@@ -2144,7 +2305,7 @@ func validateMultiRoleInferenceDestinationRule(mriObj *kaitov1alpha1.MultiRoleIn
 // - Decode pod shows "KV Transfer metrics: Num successful transfers" > 0
 func validateMultiRoleInferencePDDisaggregation(mriObj *kaitov1alpha1.MultiRoleInference) {
 	modelName := getModelName(mriObj.Spec.Model.Name)
-	inferencePoolName := kaitoutils.InferencePoolName(mriObj.Name)
+	inferencePoolName := manifests.InferencePoolName(mriObj.Name)
 
 	By("Patching Gateway to allow routes from test namespace", func() {
 		// Capture the original Gateway listeners so we can restore the shared

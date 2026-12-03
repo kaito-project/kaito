@@ -5,11 +5,13 @@ replicaCount: 1
 image:
   repository: mcr.microsoft.com/aks/kaito/ragengine
   pullPolicy: IfNotPresent
-  tag: 0.13.0-rc.1
+  tag: 0.13.0
 imagePullSecrets: []
 podAnnotations: {}
 podSecurityContext:
   runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
 securityContext:
   allowPrivilegeEscalation: false
   capabilities:
@@ -34,4 +36,4 @@ affinity: {}
 cloudProviderName: "azure"
 presetRagRegistryName: "mcr.microsoft.com/aks/kaito"
 presetRagImageName: "kaito-rag-service"
-presetRagImageTag: 0.13.0-rc.1
+presetRagImageTag: 0.13.0

@@ -15,28 +15,42 @@ package v1beta1
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"knative.dev/pkg/apis"
 
-	"github.com/kaito-project/kaito/pkg/featuregates"
-	"github.com/kaito-project/kaito/pkg/utils/consts"
+	"github.com/kaito-project/kaito/pkg/model"
 )
 
 func TestInferenceSetValidate(t *testing.T) {
+	original := ValidateInferenceSetWorkspace
+	t.Cleanup(func() { ValidateInferenceSetWorkspace = original })
+	ValidateInferenceSetWorkspace = func(context.Context, *InferenceSet) *apis.FieldError { return nil }
+
 	is := &InferenceSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-is",
 			Namespace: "default",
 		},
-		Spec: InferenceSetSpec{},
+		Spec: InferenceSetSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "llm"}},
+		},
 	}
 	errs := is.Validate(context.Background())
 	assert.Nil(t, errs)
+}
+
+func TestInferenceSetValidateFailsClosedWithoutWorkspaceValidation(t *testing.T) {
+	original := ValidateInferenceSetWorkspace
+	t.Cleanup(func() { ValidateInferenceSetWorkspace = original })
+	ValidateInferenceSetWorkspace = nil
+
+	is := &InferenceSet{ObjectMeta: metav1.ObjectMeta{Name: "test-is", Namespace: "default"}}
+	errs := is.Validate(context.Background())
+	assert.NotNil(t, errs)
+	assert.Contains(t, errs.Error(), "child Workspace validation is not configured")
 }
 
 func TestInferenceSetValidateDeletingSkipsWorkspaceValidation(t *testing.T) {
@@ -96,312 +110,179 @@ func TestInferenceSetBenchmarkHelpers(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Annotations: map[string]string{},
 		},
+		Spec: InferenceSetSpec{
+			Template: InferenceSetTemplate{
+				Resource: InferenceSetResourceSpec{InstanceType: "Standard_NC24ads_A100_v4"},
+				Inference: InferenceSpec{
+					Preset: &PresetSpec{PresetMeta: PresetMeta{Name: "test-model"}},
+				},
+			},
+		},
 	}
-	_ = GetInferenceSetRuntimeName(is)
-	_ = IsInferenceSetBenchmarkEnabled(is)
-	_ = ShouldRunInferenceSetBenchmark(is)
+	assert.Equal(t, model.RuntimeNameVLLM, GetInferenceSetRuntimeName(is))
+	assert.True(t, IsInferenceSetBenchmarkEnabled(is))
+	assert.True(t, ShouldRunInferenceSetBenchmark(testCtx(), is))
+
+	is.Spec.Template.Resource.InstanceType = "Standard_D8s_v5"
+	assert.False(t, ShouldRunInferenceSetBenchmark(testCtx(), is), "basic CPU inference should skip parent benchmark applicability")
+
+	is.Annotations[AnnotationDisableBenchmark] = "true"
+	assert.False(t, ShouldRunInferenceSetBenchmark(testCtx(), is))
 }
 
-func TestInferenceSetMIGImmutable(t *testing.T) {
-	makeIS := func(profile string) *InferenceSet {
-		var p *PartitionSpec
-		if profile != "" {
-			p = &PartitionSpec{Mode: PartitionModeMIG, Profile: profile}
-		}
+func TestInferenceSetValidatePassesBaselineToWorkspaceValidation(t *testing.T) {
+	original := ValidateInferenceSetWorkspace
+	t.Cleanup(func() { ValidateInferenceSetWorkspace = original })
+
+	var gotBaseline any
+	calls := 0
+	ValidateInferenceSetWorkspace = func(ctx context.Context, _ *InferenceSet) *apis.FieldError {
+		calls++
+		gotBaseline = apis.GetBaseline(ctx)
+		return nil
+	}
+
+	old := &InferenceSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-is", Namespace: "default"},
+		Spec: InferenceSetSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "llm"}},
+		},
+	}
+	updated := old.DeepCopy()
+
+	assert.Nil(t, updated.Validate(context.Background()))
+	assert.Equal(t, 1, calls)
+	assert.Nil(t, gotBaseline)
+
+	assert.Nil(t, updated.Validate(apis.WithinUpdate(context.Background(), old)))
+	assert.Equal(t, 2, calls)
+	assert.Same(t, old, gotBaseline)
+}
+
+func TestInferenceSetValidateSelector(t *testing.T) {
+	original := ValidateInferenceSetWorkspace
+	t.Cleanup(func() { ValidateInferenceSetWorkspace = original })
+	ValidateInferenceSetWorkspace = func(context.Context, *InferenceSet) *apis.FieldError { return nil }
+
+	newIS := func(selector *metav1.LabelSelector, templateLabels map[string]string) *InferenceSet {
 		return &InferenceSet{
 			ObjectMeta: metav1.ObjectMeta{Name: "test-is", Namespace: "default"},
 			Spec: InferenceSetSpec{
-				Template: InferenceSetTemplate{
-					Resource: InferenceSetResourceSpec{Partition: p},
-				},
+				Selector: selector,
+				Template: InferenceSetTemplate{ObjectMeta: metav1.ObjectMeta{Labels: templateLabels}},
 			},
 		}
 	}
-
-	// Unchanged partition is allowed.
-	errs := makeIS("1g.10gb").validateUpdate(makeIS("1g.10gb"))
-	assert.Nil(t, errs)
-
-	// Changing the profile is rejected.
-	errs = makeIS("2g.20gb").validateUpdate(makeIS("1g.10gb"))
-	assert.NotNil(t, errs)
-	assert.Contains(t, errs.Error(), "field is immutable")
-
-	// Adding a partition to a non-partitioned set is rejected.
-	errs = makeIS("1g.10gb").validateUpdate(makeIS(""))
-	assert.NotNil(t, errs)
-	assert.Contains(t, errs.Error(), "field is immutable")
-}
-
-func TestInferenceSetCapacityTypeAnnotation(t *testing.T) {
-	originalProvisioner := consts.ActiveNodeProvisioner
-	consts.ActiveNodeProvisioner = consts.NodeProvisionerKarpenter
-	t.Cleanup(func() { consts.ActiveNodeProvisioner = originalProvisioner })
-
-	makeIS := func(value string) *InferenceSet {
-		return &InferenceSet{Spec: InferenceSetSpec{Template: InferenceSetTemplate{
-			ObjectMeta: metav1.ObjectMeta{
-				Annotations: map[string]string{AnnotationCapacityType: value},
-			},
-		}}}
+	appIn := func(values ...string) *metav1.LabelSelector {
+		return &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+			{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: values},
+		}}
 	}
 
-	assert.Nil(t, makeIS(consts.KarpenterCapacityTypeSpot).validateCapacityTypeAnnotation())
-	assert.NotNil(t, makeIS("reserved").validateCapacityTypeAnnotation())
-	assert.NotNil(t, makeIS(consts.KarpenterCapacityTypeSpot).
-		validateCapacityTypeAnnotationUpdate(makeIS(consts.KarpenterCapacityTypeOnDemand)))
-	assert.Nil(t, makeIS(consts.KarpenterCapacityTypeOnDemand).
-		validateCapacityTypeAnnotationUpdate(makeIS("reserved")))
-}
-
-func TestInferenceSetAcceleratorImmutable(t *testing.T) {
-	makeIS := func(count *int) *InferenceSet {
-		var p *PartitionSpec
-		if count != nil {
-			p = &PartitionSpec{Mode: PartitionModeAccelerator, Count: count}
-		}
-		return &InferenceSet{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-is", Namespace: "default"},
-			Spec: InferenceSetSpec{
-				Template: InferenceSetTemplate{
-					Resource: InferenceSetResourceSpec{Partition: p},
-				},
-			},
-		}
-	}
-	countOf := func(i int) *int { return &i }
-
-	// Unchanged partition is allowed.
-	errs := makeIS(countOf(2)).validateUpdate(makeIS(countOf(2)))
-	assert.Nil(t, errs)
-
-	// Changing the count is rejected.
-	errs = makeIS(countOf(4)).validateUpdate(makeIS(countOf(2)))
-	assert.NotNil(t, errs)
-	assert.Contains(t, errs.Error(), "field is immutable")
-
-	// Adding a partition to a non-partitioned set is rejected.
-	errs = makeIS(countOf(2)).validateUpdate(makeIS(nil))
-	assert.NotNil(t, errs)
-	assert.Contains(t, errs.Error(), "field is immutable")
-}
-
-func TestInferenceSet_validateInstanceType(t *testing.T) {
 	tests := []struct {
-		name            string
-		nodeProvisioner string
-		instanceType    string
-		wantErr         bool
-		errField        string
+		name    string
+		old     *InferenceSet
+		is      *InferenceSet
+		wantErr string
 	}{
 		{
-			name:            "BYO mode with empty instanceType - valid",
-			nodeProvisioner: consts.NodeProvisionerBYO,
-			instanceType:    "",
-			wantErr:         false,
+			name:    "nil selector is rejected on create",
+			is:      newIS(nil, nil),
+			wantErr: "missing field(s): spec.labelSelector",
 		},
 		{
-			name:            "BYO mode with instanceType set - invalid",
-			nodeProvisioner: consts.NodeProvisionerBYO,
-			instanceType:    "Standard_NC6s_v3",
-			wantErr:         true,
-			errField:        "resource.instanceType",
+			name:    "empty selector is rejected on create",
+			is:      newIS(&metav1.LabelSelector{}, nil),
+			wantErr: "labelSelector must not be empty",
 		},
 		{
-			name:            "Karpenter mode with instanceType set - valid",
-			nodeProvisioner: consts.NodeProvisionerKarpenter,
-			instanceType:    "Standard_NC6s_v3",
-			wantErr:         false,
+			name: "matchLabels without template labels is accepted",
+			is:   newIS(&metav1.LabelSelector{MatchLabels: map[string]string{"app": "llm"}}, nil),
 		},
 		{
-			name:            "Karpenter mode with empty instanceType - invalid",
-			nodeProvisioner: consts.NodeProvisionerKarpenter,
-			instanceType:    "",
-			wantErr:         true,
-			errField:        "resource.instanceType",
+			name:    "template label conflicting with matchLabels is rejected",
+			is:      newIS(&metav1.LabelSelector{MatchLabels: map[string]string{"app": "llm"}}, map[string]string{"app": "other"}),
+			wantErr: "spec.template.metadata.labels[app]",
 		},
 		{
-			name:            "AzureGPU mode with instanceType set - valid",
-			nodeProvisioner: consts.NodeProvisionerAzureGPU,
-			instanceType:    "Standard_NC6s_v3",
-			wantErr:         false,
+			name: "matchExpressions are not checked against template labels",
+			is:   newIS(appIn("llm"), nil),
 		},
 		{
-			name:            "AzureGPU mode with empty instanceType - invalid",
-			nodeProvisioner: consts.NodeProvisionerAzureGPU,
-			instanceType:    "",
-			wantErr:         true,
-			errField:        "resource.instanceType",
+			name: "existing empty selector remains updatable",
+			old:  newIS(&metav1.LabelSelector{}, nil),
+			is:   newIS(&metav1.LabelSelector{}, nil),
 		},
 		{
-			name:            "Unknown provisioner with instanceType - no error",
-			nodeProvisioner: "",
-			instanceType:    "Standard_NC6s_v3",
-			wantErr:         false,
-		},
-		{
-			name:            "Unknown provisioner without instanceType - no error",
-			nodeProvisioner: "",
-			instanceType:    "",
-			wantErr:         false,
+			name: "template labels are not rechecked on update",
+			old:  newIS(&metav1.LabelSelector{MatchLabels: map[string]string{"app": "llm"}}, nil),
+			is:   newIS(&metav1.LabelSelector{MatchLabels: map[string]string{"app": "llm"}}, map[string]string{"app": "other"}),
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orig := consts.ActiveNodeProvisioner
-			consts.ActiveNodeProvisioner = tt.nodeProvisioner
-			defer func() { consts.ActiveNodeProvisioner = orig }()
-
-			is := &InferenceSet{
-				Spec: InferenceSetSpec{
-					Template: InferenceSetTemplate{
-						Resource: InferenceSetResourceSpec{
-							InstanceType: tt.instanceType,
-						},
-					},
-				},
+			ctx := context.Background()
+			if tt.old != nil {
+				ctx = apis.WithinUpdate(ctx, tt.old)
 			}
-			err := is.validateInstanceType()
-			if tt.wantErr {
-				assert.NotNil(t, err)
-				if tt.errField != "" {
-					assert.Contains(t, err.Error(), tt.errField)
-				}
-			} else {
-				assert.Nil(t, err)
+			errs := tt.is.Validate(ctx)
+			if tt.wantErr == "" {
+				assert.Nil(t, errs)
+				return
 			}
+			assert.NotNil(t, errs)
+			assert.Contains(t, errs.Error(), tt.wantErr)
 		})
 	}
 }
 
-func TestInferenceSetValidateSpeculativeDecoding(t *testing.T) {
-	presetTpl := func(name string) InferenceSetTemplate {
-		return InferenceSetTemplate{
-			Inference: InferenceSpec{
-				Preset: &PresetSpec{PresetMeta: PresetMeta{Name: ModelName(name)}},
-			},
-		}
+func TestInferenceSetBenchmarkApplicabilityRequiresDeclaredCPUType(t *testing.T) {
+	is := &InferenceSet{Spec: InferenceSetSpec{Template: InferenceSetTemplate{Inference: InferenceSpec{Preset: &PresetSpec{PresetMeta: PresetMeta{Name: "test-model"}}}}}}
+	assert.True(t, ShouldRunInferenceSetBenchmark(testCtx(), is), "label-only targets do not select CPU")
+	is.Spec.Template.Resource.InstanceType = "Standard_D16s_v6"
+	assert.False(t, ShouldRunInferenceSetBenchmark(testCtx(), is), "declared CPU skips benchmark")
+	is.Spec.Template.Resource.InstanceType = "Standard_NC6s_v3"
+	assert.True(t, ShouldRunInferenceSetBenchmark(testCtx(), is), "GPU behavior unchanged")
+}
+
+const isImmutableMsg = "adapters are immutable; delete and recreate the InferenceSet"
+
+func TestInferenceSetValidateAdapterImmutability(t *testing.T) {
+	original := ValidateInferenceSetWorkspace
+	t.Cleanup(func() { ValidateInferenceSetWorkspace = original })
+	ValidateInferenceSetWorkspace = func(context.Context, *InferenceSet) *apis.FieldError { return nil }
+
+	newIS := func(annotations map[string]string, replicas int32, adapters ...AdapterSpec) *InferenceSet {
+		is := &InferenceSet{ObjectMeta: metav1.ObjectMeta{Name: "is1", Namespace: "kaito"}}
+		is.Spec.Replicas = &replicas
+		is.Spec.Template.Annotations = annotations
+		is.Spec.Template.Inference.Adapters = adapters
+		return is
 	}
+	base := newIS(nil, 1, imageAdapter("a"), imageAdapter("b"))
 	tests := []struct {
-		name        string
-		annotations map[string]string
-		template    InferenceSetTemplate
-		wantErr     bool
+		name   string
+		is     *InferenceSet
+		reject bool
 	}{
-		{
-			name:        "no annotation - pass",
-			annotations: nil,
-			template:    presetTpl("deepseek-r1-0528"),
-			wantErr:     false,
-		},
-		{
-			name:        "false - pass",
-			annotations: map[string]string{AnnotationEnableSpeculativeDecoding: "false"},
-			template:    presetTpl("deepseek-r1-0528"),
-			wantErr:     false,
-		},
-		{
-			name:        "invalid value - rejected",
-			annotations: map[string]string{AnnotationEnableSpeculativeDecoding: "yes"},
-			template:    presetTpl("deepseek-r1-0528"),
-			wantErr:     true,
-		},
-		{
-			name:        "true with supported preset - pass",
-			annotations: map[string]string{AnnotationEnableSpeculativeDecoding: "true"},
-			template:    presetTpl("deepseek-r1-0528"),
-			wantErr:     false,
-		},
-		{
-			name:        "true with second supported preset - pass",
-			annotations: map[string]string{AnnotationEnableSpeculativeDecoding: "true"},
-			template:    presetTpl("deepseek-v3-0324"),
-			wantErr:     false,
-		},
-		{
-			name:        "true with unsupported preset - accepted (falls back to ngram)",
-			annotations: map[string]string{AnnotationEnableSpeculativeDecoding: "true"},
-			template:    presetTpl("llama-3.1-8b-instruct"),
-			wantErr:     false,
-		},
-		{
-			name:        "true without preset - rejected",
-			annotations: map[string]string{AnnotationEnableSpeculativeDecoding: "true"},
-			template:    InferenceSetTemplate{},
-			wantErr:     true,
-		},
-		{
-			name: "true with non-vllm runtime annotation - rejected",
-			annotations: map[string]string{
-				AnnotationEnableSpeculativeDecoding: "true",
-				AnnotationWorkspaceRuntime:          "transformers",
-			},
-			template: presetTpl("deepseek-r1-0528"),
-			wantErr:  true,
-		},
+		{name: "adapter added", is: newIS(nil, 1, imageAdapter("a"), imageAdapter("b"), imageAdapter("c")), reject: true},
+		{name: "adapter removed", is: newIS(nil, 1, imageAdapter("a")), reject: true},
+		{name: "adapters reordered", is: newIS(nil, 1, imageAdapter("b"), imageAdapter("a")), reject: true},
+		{name: "adapter source changed", is: newIS(nil, 1, imageAdapter("a"), volumeAdapter("b", pvcVolume)), reject: true},
+		{name: "replicas changed", is: newIS(nil, 3, imageAdapter("a"), imageAdapter("b"))},
+		{name: "unrelated annotation added", is: newIS(map[string]string{"x": "y"}, 1, imageAdapter("a"), imageAdapter("b"))},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			tpl := tc.template
-			tpl.Annotations = tc.annotations
-			is := &InferenceSet{
-				ObjectMeta: metav1.ObjectMeta{Name: "is", Namespace: "default"},
-				Spec:       InferenceSetSpec{Template: tpl},
-			}
-			errs := is.validateSpeculativeDecoding()
-			if (errs != nil) != tc.wantErr {
-				t.Errorf("validateSpeculativeDecoding() err=%v wantErr=%v", errs, tc.wantErr)
-			}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertContains(t, tt.is.Validate(apis.WithinUpdate(context.Background(), base)), isImmutableMsg, tt.reject)
 		})
 	}
 
-	// Feature-gate-off case: with the vLLM feature gate disabled,
-	// EffectiveInferenceRuntime resolves to HuggingFace regardless of the
-	// annotation, so the spec-decoding opt-in must be rejected.
-	t.Run("vllm feature gate disabled - rejected", func(t *testing.T) {
-		orig := featuregates.FeatureGates[consts.FeatureFlagVLLM]
-		featuregates.FeatureGates[consts.FeatureFlagVLLM] = false
-		defer func() { featuregates.FeatureGates[consts.FeatureFlagVLLM] = orig }()
-
-		tpl := presetTpl("deepseek-r1-0528")
-		tpl.Annotations = map[string]string{AnnotationEnableSpeculativeDecoding: "true"}
-		is := &InferenceSet{
-			ObjectMeta: metav1.ObjectMeta{Name: "is", Namespace: "default"},
-			Spec:       InferenceSetSpec{Template: tpl},
-		}
-		if errs := is.validateSpeculativeDecoding(); errs == nil {
-			t.Fatalf("expected rejection when vLLM feature gate is disabled")
-		}
+	t.Run("hostPath adapter rejected on create", func(t *testing.T) {
+		is := newIS(nil, 1, volumeAdapter("a", hostPathVolume))
+		err := is.Validate(context.Background())
+		assertContains(t, err, `adapter volume type "hostPath" is not supported`, true)
+		assertContains(t, err, "spec.template.inference.adapters[0].source.volumeSource", true)
 	})
-}
-
-func TestInferenceSetValidate_SpeculativeDecodingReportedOnceWhenWorkspaceHookPresent(t *testing.T) {
-	orig := ValidateInferenceSetWorkspace
-	defer func() { ValidateInferenceSetWorkspace = orig }()
-
-	ValidateInferenceSetWorkspace = func(ctx context.Context, is *InferenceSet) *apis.FieldError {
-		return apis.ErrInvalidValue(
-			fmt.Sprintf("annotation %s has invalid value %q; expected \"true\" or \"false\"", AnnotationEnableSpeculativeDecoding, "yes"),
-			fmt.Sprintf("metadata.annotations[%s]", AnnotationEnableSpeculativeDecoding),
-		)
-	}
-
-	is := &InferenceSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "is", Namespace: "default"},
-		Spec: InferenceSetSpec{Template: InferenceSetTemplate{
-			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{AnnotationEnableSpeculativeDecoding: "yes"}},
-			Inference:  InferenceSpec{Preset: &PresetSpec{PresetMeta: PresetMeta{Name: ModelName("deepseek-r1-0528")}}},
-			Resource:   InferenceSetResourceSpec{InstanceType: "Standard_NC24ads_A100_v4"},
-		}},
-	}
-
-	errs := is.Validate(context.Background())
-	if errs == nil {
-		t.Fatal("Validate() expected error, got nil")
-	}
-	fieldRef := fmt.Sprintf("spec.template.metadata.annotations[%s]", AnnotationEnableSpeculativeDecoding)
-	if got := strings.Count(errs.Error(), fieldRef); got != 1 {
-		t.Fatalf("expected exactly one validation error for %s, got %d: %v", fieldRef, got, errs)
-	}
 }

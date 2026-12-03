@@ -49,23 +49,23 @@ KAITO also supports a **RAGEngine** operator. It streamlines the process of mana
   - **Embedding**: Supports both local and remote embedding services to embed documents in the vector database.
   - **RAGService**: The core service that leverages the [LlamaIndex](https://github.com/run-llama/llama_index) orchestration. It supports commonly used APIs such as `/index` for indexing documents, `/v1/chat/completion` for intercepting LLM calls to append retrieved context automatically, and `/retrieve` for integrating with MCP servers. The `/retrieve` API uses the Reciprocal Rank Fusion (RRF) hybrid search algorithm to combine the results from both BM25 sparse retrieval and vector dense retrieval.
   
-The details of the service APIs can be found in this [document](https://kaito-project.github.io/kaito/docs/rag).
+The details of the service APIs can be found in this [document](https://kaito-project.github.io/kaito.sh/rag).
 
 
 ## Getting Started 
-- **Installation**: Please check the guidance [here](https://kaito-project.github.io/kaito/docs/installation) for installing core components (Workspace, InferenceSet) using helm and [here](https://github.com/kaito-project/kaito/blob/main/examples/terraform/README.md) for installation using Terraform.
-- **Quick Start**: Please check the quick start guidance [here](https://kaito-project.github.io/kaito/docs/quick-start) for running your first model using KAITO!
-- **AutoScaling**: Please check this [doc](https://kaito-project.github.io/kaito/docs/keda-autoscaler-inference) for configuring KAITO and KEDA to enable autoscaling inference workload.
-- **BYO models using HuggingFace runtime**: If you plan to run any BYO models using the HuggingFace runtime, check this [doc](https://kaito-project.github.io/kaito/docs/custom-model). Note: KAITO only supports BYO models hosted in HuggingFace.
-- **CPU models**: Please check this [doc](https://kaito-project.github.io/kaito/docs/aikit) for running CPU models using [aikit](https://github.com/kaito-project/aikit/).
-- **RAGEngine**: Please check the installation guidance and usage documents [here](https://kaito-project.github.io/kaito/docs/rag).
-- **RAGEngine Output Guardrails**: Please check the current behavior, configuration, and limitations [here](https://kaito-project.github.io/kaito/docs/rag-output-guardrails).
-- **Prefill/Decode Disaggregation**: Please check this [doc](https://kaito-project.github.io/kaito/docs/prefill-decode-disaggregation) for deploying models with P/D disaggregation using MultiRoleInference and Gateway API Inference Extension.
+- **Installation**: Please check the guidance [here](https://kaito-project.github.io/kaito.sh/installation) for installing core components (Workspace, InferenceSet) using helm and [here](https://github.com/kaito-project/kaito/blob/main/examples/terraform/README.md) for installation using Terraform.
+- **Quick Start**: Please check the quick start guidance [here](https://kaito-project.github.io/kaito.sh/quick-start) for running your first model using KAITO!
+- **AutoScaling**: Please check this [doc](https://kaito-project.github.io/kaito.sh/keda-autoscaler-inference) for configuring KAITO and KEDA to enable autoscaling inference workload.
+- **BYO models using HuggingFace runtime**: If you plan to run any BYO models using the HuggingFace runtime, check this [doc](https://kaito-project.github.io/kaito.sh/custom-model). Note: KAITO only supports BYO models hosted in HuggingFace.
+- **CPU models**: Please check this [doc](https://kaito-project.github.io/kaito.sh/aikit) for running CPU models using [aikit](https://github.com/kaito-project/aikit/).
+- **RAGEngine**: Please check the installation guidance and usage documents [here](https://kaito-project.github.io/kaito.sh/rag).
+- **RAGEngine Output Guardrails**: Please check the current behavior, configuration, and limitations [here](https://kaito-project.github.io/kaito.sh/rag-output-guardrails).
+- **Prefill/Decode Disaggregation**: Please check this [doc](https://kaito-project.github.io/kaito.sh/prefill-decode-disaggregation) for deploying models with P/D disaggregation using MultiRoleInference and Gateway API Inference Extension.
 
 
 ## Contributing
 
-[Read more](https://kaito-project.github.io/kaito/docs/contributing)
+[Read more](https://kaito-project.github.io/kaito.sh/contributing)
 <!-- markdown-link-check-disable -->
 This project welcomes contributions and suggestions. The contributions require you to agree to a
 Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us

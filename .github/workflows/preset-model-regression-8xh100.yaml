@@ -4,7 +4,7 @@ name: Preset Model Regression Test (8xH100)
 #
 # These models cannot be covered by the auto-provisioning workflow, so this one runs
 # against the shared, pre-provisioned `h100` cluster in BYO mode
-# (https://kaito-project.github.io/kaito/docs/quick-start/#option-2-bring-your-own-gpu-nodes):
+# (https://kaito-project.github.io/kaito.sh/quick-start/#option-2-bring-your-own-gpu-nodes):
 # it reserves two idle GPU nodes with a run-scoped label, points every Workspace at
 # that label, and releases the nodes when it finishes.
 #

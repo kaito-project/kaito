@@ -95,6 +95,8 @@ With persistent storage configured, vector indexes are automatically saved durin
 | podAnnotations               | object | `{}`                                         | Pod annotations                                               |
 | podSecurityContext.runAsNonRoot | bool | `true`                                       | Run container as non-root user                                |
 | presetRagRegistryName        | string | `"mcr.microsoft.com/aks/kaito"`              | Registry for preset RAG service images                        |
+| podSecurityContext.seccompProfile.type | string | `"RuntimeDefault"`                    | Seccomp profile for the controller pod. Required by the `restricted` Pod Security Standard |
+| presetRagRegistryName        | string | `"aimodelsregistrytest.azurecr.io"`          | Registry for preset RAG service images                        |
 | presetRagImageName           | string | `"kaito-rag-service"`                        | Name of the preset RAG service image                          |
 | presetRagImageTag            | string | `"0.13.0"`                                   | Tag of the preset RAG service image                           |
 | replicaCount                 | int    | `1`                                          | Number of replicas for the RAGEngine controller              |

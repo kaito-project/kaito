@@ -28,12 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/kaito-project/kaito/pkg/featuregates"
-	"github.com/kaito-project/kaito/pkg/k8sclient"
+	"github.com/kaito-project/kaito/api/env"
 	"github.com/kaito-project/kaito/pkg/model"
-	mmconsts "github.com/kaito-project/kaito/pkg/modelmirror/consts"
-	"github.com/kaito-project/kaito/pkg/utils/consts"
-	"github.com/kaito-project/kaito/pkg/utils/plugin"
 )
 
 const DefaultReleaseNamespace = "kaito-workspace"
@@ -184,27 +180,27 @@ func RegisterValidationTestModels() {
 	var testLarge testModelLarge
 	var testSmallA10 testModelSmallA10
 	var testVLLMOnly testModelVLLMOnly
-	plugin.KaitoModelRegister.Register(&plugin.Registration{
+	model.KaitoModelRegister.Register(&model.Registration{
 		Name:     "test-validation",
 		Instance: &test,
 	})
-	plugin.KaitoModelRegister.Register(&plugin.Registration{
+	model.KaitoModelRegister.Register(&model.Registration{
 		Name:     "test-validation-static",
 		Instance: &testStatic,
 	})
-	plugin.KaitoModelRegister.Register(&plugin.Registration{
+	model.KaitoModelRegister.Register(&model.Registration{
 		Name:     "test-validation-download",
 		Instance: &testDownload,
 	})
-	plugin.KaitoModelRegister.Register(&plugin.Registration{
+	model.KaitoModelRegister.Register(&model.Registration{
 		Name:     "test-large-model",
 		Instance: &testLarge,
 	})
-	plugin.KaitoModelRegister.Register(&plugin.Registration{
+	model.KaitoModelRegister.Register(&model.Registration{
 		Name:     "test-small-a10",
 		Instance: &testSmallA10,
 	})
-	plugin.KaitoModelRegister.Register(&plugin.Registration{
+	model.KaitoModelRegister.Register(&model.Registration{
 		Name:     "test-vllm-only",
 		Instance: &testVLLMOnly,
 	})
@@ -873,18 +869,11 @@ func TestResourceSpecValidateCreate(t *testing.T) {
 		},
 	}
 
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Set up BYO feature gate if needed
+			var mods []func(*env.Env)
 			if tc.useFeatureGate {
-				// Enable BYO mode by setting the feature gate
-				originalFeatureGate := featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning]
-				featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = true
-				defer func() {
-					featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = originalFeatureGate
-				}()
+				mods = append(mods, withNodeProvisioner(env.NodeProvisionerBYO))
 			}
 
 			// Set up fake client with test nodes if provided
@@ -900,7 +889,7 @@ func TestResourceSpecValidateCreate(t *testing.T) {
 				}
 
 				client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objects...).Build()
-				k8sclient.SetGlobalClient(client)
+				mods = append(mods, withClient(client))
 			}
 
 			if tc.validateTuning {
@@ -942,7 +931,7 @@ func TestResourceSpecValidateCreate(t *testing.T) {
 				totalSafeTensorFileSize = tc.totalSafeTensorFileSize
 				perGPUMemoryRequirement = tc.modelPerGPUMemory
 
-				errs := tc.resourceSpec.validateCreateWithInference(context.TODO(), &spec, false, tc.runtime, "")
+				errs := tc.resourceSpec.validateCreateWithInference(testCtx(mods...), &spec, false, tc.runtime, "")
 				hasErrs := errs != nil
 				if hasErrs != tc.expectErrs {
 					t.Errorf("validateCreate() errors = %v, expectErrs %v", errs, tc.expectErrs)
@@ -962,20 +951,13 @@ func TestResourceSpecValidateCreate(t *testing.T) {
 
 func TestValidateMIGModelFit(t *testing.T) {
 	RegisterValidationTestModels()
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-
-	origMIG := featuregates.FeatureGates[consts.FeatureFlagEnableMIG]
-	origNAP := featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning]
-	featuregates.FeatureGates[consts.FeatureFlagEnableMIG] = true
-	featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = true
-	defer func() {
-		featuregates.FeatureGates[consts.FeatureFlagEnableMIG] = origMIG
-		featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = origNAP
-	}()
-
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
-	k8sclient.SetGlobalClient(fake.NewClientBuilder().WithScheme(scheme).Build())
+	ctx := testCtx(
+		withClient(fake.NewClientBuilder().WithScheme(scheme).Build()),
+		withNodeProvisioner(env.NodeProvisionerBYO),
+		withFeatures(env.Features{EnableMIG: true}),
+	)
 
 	tests := []struct {
 		name                    string
@@ -1022,7 +1004,7 @@ func TestValidateMIGModelFit(t *testing.T) {
 				Preset: &PresetSpec{PresetMeta: PresetMeta{Name: ModelName(tc.presetName)}},
 			}
 
-			errs := resourceSpec.validateCreateWithInference(context.TODO(), spec, tc.bypass, model.RuntimeNameVLLM, "")
+			errs := resourceSpec.validateCreateWithInference(ctx, spec, tc.bypass, model.RuntimeNameVLLM, "")
 			hasErrs := errs != nil
 			if hasErrs != tc.expectErrs {
 				t.Errorf("validateCreateWithInference() errors = %v, expectErrs %v", errs, tc.expectErrs)
@@ -1035,14 +1017,7 @@ func TestValidateMIGModelFit(t *testing.T) {
 }
 
 func TestValidatePartition(t *testing.T) {
-	origMIG := featuregates.FeatureGates[consts.FeatureFlagEnableMIG]
-	origAccel := featuregates.FeatureGates[consts.FeatureFlagEnableAccelerator]
-	featuregates.FeatureGates[consts.FeatureFlagEnableMIG] = true
-	featuregates.FeatureGates[consts.FeatureFlagEnableAccelerator] = true
-	defer func() {
-		featuregates.FeatureGates[consts.FeatureFlagEnableMIG] = origMIG
-		featuregates.FeatureGates[consts.FeatureFlagEnableAccelerator] = origAccel
-	}()
+	ctx := testCtx(withFeatures(env.Features{EnableMIG: true, EnableAccelerator: true}))
 
 	tests := []struct {
 		name       string
@@ -1089,7 +1064,7 @@ func TestValidatePartition(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &ResourceSpec{Partition: tc.partition}
-			errs := r.validatePartition()
+			errs := r.validatePartition(ctx)
 			hasErrs := errs != nil
 			if hasErrs != tc.expectErrs {
 				t.Errorf("validatePartition() errors = %v, expectErrs %v", errs, tc.expectErrs)
@@ -1107,8 +1082,8 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 		name        string
 		newResource *ResourceSpec
 		oldResource *ResourceSpec
-		disableNAP  bool   // Whether to disable Node Auto-Provisioning
-		errContent  string // Content expected error to include, if any
+		provisioner env.NodeProvisioner // NodeProvisionerBYO disables node auto-provisioning
+		errContent  string              // Content expected error to include, if any
 		expectErrs  bool
 	}{
 		{
@@ -1133,9 +1108,9 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 				InstanceType: "old_type",
 				Count:        pointerToInt(1),
 			},
-			disableNAP: false, // NAP enabled
-			errContent: "instanceType cannot be changed once set when node auto-provisioning is enabled",
-			expectErrs: true,
+			provisioner: env.NodeProvisionerAzureGPU,
+			errContent:  "instanceType cannot be changed once set when node auto-provisioning is enabled",
+			expectErrs:  true,
 		},
 		{
 			name: "NAP enabled - clear instanceType (invalid)",
@@ -1147,9 +1122,9 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 				InstanceType: "Standard_NV36ads_A10_v5",
 				Count:        pointerToInt(1),
 			},
-			disableNAP: false, // NAP enabled
-			errContent: "instanceType is required when node auto-provisioning is enabled",
-			expectErrs: true,
+			provisioner: env.NodeProvisionerAzureGPU,
+			errContent:  "instanceType is required when node auto-provisioning is enabled",
+			expectErrs:  true,
 		},
 		{
 			name: "NAP enabled - set instanceType initially (valid)",
@@ -1161,9 +1136,9 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 				InstanceType: "", // Was empty
 				Count:        pointerToInt(1),
 			},
-			disableNAP: false, // NAP enabled
-			errContent: "",
-			expectErrs: false,
+			provisioner: env.NodeProvisionerAzureGPU,
+			errContent:  "",
+			expectErrs:  false,
 		},
 		{
 			name: "NAP enabled - keep same instanceType (valid)",
@@ -1175,9 +1150,9 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 				InstanceType: "same_type",
 				Count:        pointerToInt(1),
 			},
-			disableNAP: false, // NAP enabled
-			errContent: "",
-			expectErrs: false,
+			provisioner: env.NodeProvisionerAzureGPU,
+			errContent:  "",
+			expectErrs:  false,
 		},
 		// NAP Disabled Cases
 		{
@@ -1196,9 +1171,9 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 					MatchLabels: map[string]string{"gpu": "v100"}, // Same labelSelector
 				},
 			},
-			disableNAP: true, // NAP disabled (BYO mode)
-			errContent: "",
-			expectErrs: false,
+			provisioner: env.NodeProvisionerBYO, // NAP disabled (BYO mode)
+			errContent:  "",
+			expectErrs:  false,
 		},
 		{
 			name: "NAP disabled - keep instanceType set (backward compatibility)",
@@ -1210,8 +1185,8 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 				InstanceType: "Standard_NV36ads_A10_v5", // Had instanceType from v0.7
 				Count:        pointerToInt(1),
 			},
-			disableNAP: true, // NAP disabled (BYO mode)
-			expectErrs: false,
+			provisioner: env.NodeProvisionerBYO, // NAP disabled (BYO mode)
+			expectErrs:  false,
 		},
 		{
 			name: "NAP disabled - change to different instanceType (invalid, immutable once set)",
@@ -1223,9 +1198,9 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 				InstanceType: "old_type",
 				Count:        pointerToInt(1),
 			},
-			disableNAP: true,
-			errContent: "instanceType cannot be changed once set",
-			expectErrs: true,
+			provisioner: env.NodeProvisionerBYO,
+			errContent:  "instanceType cannot be changed once set",
+			expectErrs:  true,
 		},
 		{
 			name: "NAP disabled - instanceType already empty (valid)",
@@ -1243,9 +1218,9 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 					MatchLabels: map[string]string{"gpu": "v100"},
 				},
 			},
-			disableNAP: true, // NAP disabled (BYO mode)
-			errContent: "",
-			expectErrs: false,
+			provisioner: env.NodeProvisionerBYO, // NAP disabled (BYO mode)
+			errContent:  "",
+			expectErrs:  false,
 		},
 		{
 			name: "NAP disabled - add instanceType on update (valid, immutable-once-set allows adding)",
@@ -1257,9 +1232,9 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 				InstanceType: "",
 				Count:        pointerToInt(1),
 			},
-			disableNAP: true,
-			errContent: "",
-			expectErrs: false,
+			provisioner: env.NodeProvisionerBYO,
+			errContent:  "",
+			expectErrs:  false,
 		},
 		// LabelSelector immutability
 		{
@@ -1285,23 +1260,16 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 				InstanceType:  "same_type",
 				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"key": "value"}},
 			},
-			disableNAP: false, // NAP enabled
-			errContent: "",
-			expectErrs: false,
+			provisioner: env.NodeProvisionerAzureGPU,
+			errContent:  "",
+			expectErrs:  false,
 		},
 	}
 
 	// Run the tests
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Set or reset the feature gate if specified
-			originalFeatureGate := featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning]
-			featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = tc.disableNAP
-			defer func() {
-				featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = originalFeatureGate
-			}()
-
-			errs := tc.newResource.validateUpdate(tc.oldResource)
+			errs := tc.newResource.validateUpdate(testCtx(withNodeProvisioner(tc.provisioner)), tc.oldResource)
 			hasErrs := errs != nil
 			if hasErrs != tc.expectErrs {
 				t.Errorf("validateUpdate() errors = %v, expectErrs %v", errs, tc.expectErrs)
@@ -1320,11 +1288,6 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 
 func TestInferenceSpecValidateCreate(t *testing.T) {
 	RegisterValidationTestModels()
-	ctx := context.Background()
-
-	// Set environment variables
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-	t.Setenv(consts.DefaultReleaseNamespaceEnvVar, DefaultReleaseNamespace)
 
 	// Create fake client with default ConfigMap
 	scheme := runtime.NewScheme()
@@ -1350,7 +1313,7 @@ func TestInferenceSpecValidateCreate(t *testing.T) {
 			},
 		},
 	).Build()
-	k8sclient.SetGlobalClient(client)
+	ctx := testCtx(withClient(client))
 
 	tests := []struct {
 		name          string
@@ -1423,7 +1386,7 @@ func TestInferenceSpecValidateCreate(t *testing.T) {
 				for i := 1; i <= 11; i++ {
 					spec.Adapters = append(spec.Adapters, AdapterSpec{
 						Source: &DataSource{
-							Name:  fmt.Sprintf("Adapter-%d", i),
+							Name:  fmt.Sprintf("adapter-%d", i),
 							Image: fmt.Sprintf("fake.kaito.com/kaito-image:0.0.%d", i),
 						},
 						Strength: &ValidStrength,
@@ -1447,7 +1410,7 @@ func TestInferenceSpecValidateCreate(t *testing.T) {
 				for i := 1; i <= 2; i++ {
 					spec.Adapters = append(spec.Adapters, AdapterSpec{
 						Source: &DataSource{
-							Name:  fmt.Sprintf("Adapter-%d", i),
+							Name:  fmt.Sprintf("adapter-%d", i),
 							Image: fmt.Sprintf("fake.kaito.com/kaito-image:0.0.%d", i),
 						},
 					})
@@ -1468,7 +1431,7 @@ func TestInferenceSpecValidateCreate(t *testing.T) {
 				for i := 1; i <= 2; i++ {
 					spec.Adapters = append(spec.Adapters, AdapterSpec{
 						Source: &DataSource{
-							Name:  fmt.Sprintf("Adapter-%d", i),
+							Name:  fmt.Sprintf("adapter-%d", i),
 							Image: fmt.Sprintf("fake.kaito.com/kaito-image:0.0.%d", i),
 						},
 						Strength: &ValidStrength,
@@ -1516,7 +1479,7 @@ func TestInferenceSpecValidateCreate(t *testing.T) {
 				for i := 1; i <= 2; i++ {
 					spec.Adapters = append(spec.Adapters, AdapterSpec{
 						Source: &DataSource{
-							Name:  fmt.Sprintf("Adapter-%d", i),
+							Name:  fmt.Sprintf("adapter-%d", i),
 							Image: fmt.Sprintf("fake.kaito.com/kaito-image:0.0.%d", i),
 						},
 						Strength: &ValidStrength,
@@ -1618,8 +1581,6 @@ func TestInferenceSpecValidateCreate(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Set CLOUD_PROVIDER environment variable for all test cases
-			t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
 			// If the test expects an error, setup defer function to catch the panic.
 			if tc.expectErrs {
 				defer func() {
@@ -1636,7 +1597,7 @@ func TestInferenceSpecValidateCreate(t *testing.T) {
 			if tc.runtimeName != "" {
 				runtime = tc.runtimeName
 			}
-			errs := tc.inferenceSpec.validateCreate(ctx, runtime, "")
+			errs := tc.inferenceSpec.validateCreate(ctx, runtime, DefaultReleaseNamespace)
 			hasErrs := errs != nil
 			if hasErrs != tc.expectErrs {
 				t.Errorf("validateCreate() errors = %v, expectErrs %v", errs, tc.expectErrs)
@@ -1970,7 +1931,7 @@ func TestWorkspaceValidateCreate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			errs := tt.workspace.validateCreate()
+			errs := tt.workspace.validateCreate(testCtx())
 			if (errs != nil) != tt.wantErr {
 				t.Errorf("validateCreate() error = %v, wantErr %v", errs, tt.wantErr)
 			}
@@ -1984,17 +1945,13 @@ func TestWorkspaceValidateCreate(t *testing.T) {
 func TestWorkspaceValidateName(t *testing.T) {
 	RegisterValidationTestModels()
 
-	// Set environment variables
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-	t.Setenv(consts.DefaultReleaseNamespaceEnvVar, DefaultReleaseNamespace)
-
 	// Create fake client with default ConfigMap
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(
 		defaultInferenceConfigMapManifest(),
 	).Build()
-	k8sclient.SetGlobalClient(client)
+	ctx := testCtx(withClient(client))
 
 	testWorkspace := &Workspace{
 		ObjectMeta: metav1.ObjectMeta{
@@ -2062,7 +2019,7 @@ func TestWorkspaceValidateName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			workspace := testWorkspace.DeepCopy()
 			workspace.Name = tt.workspaceName
-			ctx := context.Background()
+			ctx := ctx
 			if tt.update {
 				ctx = apis.WithinUpdate(ctx, workspace.DeepCopy())
 			}
@@ -2080,15 +2037,12 @@ func TestWorkspaceValidateName(t *testing.T) {
 func TestWorkspaceValidatePerformanceModeAnnotation(t *testing.T) {
 	RegisterValidationTestModels()
 
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-	t.Setenv(consts.DefaultReleaseNamespaceEnvVar, DefaultReleaseNamespace)
-
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(
 		defaultInferenceConfigMapManifest(),
 	).Build()
-	k8sclient.SetGlobalClient(client)
+	ctx := testCtx(withClient(client))
 
 	baseWorkspace := &Workspace{
 		ObjectMeta: metav1.ObjectMeta{
@@ -2159,7 +2113,7 @@ func TestWorkspaceValidatePerformanceModeAnnotation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ws := baseWorkspace.DeepCopy()
 			ws.Annotations = tt.annotations
-			errs := ws.Validate(context.Background())
+			errs := ws.Validate(ctx)
 			if (errs != nil) != tt.wantErr {
 				t.Errorf("Validate() error = %v, wantErr %v", errs, tt.wantErr)
 			}
@@ -2170,24 +2124,15 @@ func TestWorkspaceValidatePerformanceModeAnnotation(t *testing.T) {
 func TestWorkspaceValidateNodeClassNameAnnotation(t *testing.T) {
 	RegisterValidationTestModels()
 
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-	t.Setenv(consts.DefaultReleaseNamespaceEnvVar, DefaultReleaseNamespace)
-
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(
 		defaultInferenceConfigMapManifest(),
 	).Build()
-	k8sclient.SetGlobalClient(client)
-
-	oldProvisioner := consts.ActiveNodeProvisioner
-	oldAllowed := consts.AllowedNodeClassNames()
-	consts.ActiveNodeProvisioner = consts.NodeProvisionerKarpenter
-	consts.SetAllowedNodeClassNames([]string{consts.AKSNodeClassAzureLinuxName, consts.AKSNodeClassUbuntuName})
-	t.Cleanup(func() {
-		consts.ActiveNodeProvisioner = oldProvisioner
-		consts.SetAllowedNodeClassNames(oldAllowed)
-	})
+	nodeClasses := func(e *env.Env) {
+		e.NodeClassNames = func() []string { return []string{"image-family-azure-linux", "image-family-ubuntu"} }
+	}
+	ctx := testCtx(withClient(client), withNodeProvisioner(env.NodeProvisionerKarpenter), nodeClasses)
 
 	baseWorkspace := &Workspace{
 		ObjectMeta: metav1.ObjectMeta{
@@ -2224,7 +2169,7 @@ func TestWorkspaceValidateNodeClassNameAnnotation(t *testing.T) {
 		},
 		{
 			name:        "KAITO-managed NodeClass is valid",
-			annotations: map[string]string{AnnotationNodeClassName: consts.AKSNodeClassAzureLinuxName},
+			annotations: map[string]string{AnnotationNodeClassName: "image-family-azure-linux"},
 			wantErr:     false,
 		},
 		{
@@ -2238,7 +2183,7 @@ func TestWorkspaceValidateNodeClassNameAnnotation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ws := baseWorkspace.DeepCopy()
 			ws.Annotations = tt.annotations
-			errs := ws.Validate(context.Background())
+			errs := ws.Validate(ctx)
 			if (errs != nil) != tt.wantErr {
 				t.Errorf("Validate() error = %v, wantErr %v", errs, tt.wantErr)
 			}
@@ -2248,12 +2193,11 @@ func TestWorkspaceValidateNodeClassNameAnnotation(t *testing.T) {
 	// The annotation is inert unless karpenter is provisioning nodes, so it must not
 	// block Workspaces on other provisioners.
 	t.Run("annotation is ignored when the provisioner is not karpenter", func(t *testing.T) {
-		consts.ActiveNodeProvisioner = consts.NodeProvisionerBYO
-		defer func() { consts.ActiveNodeProvisioner = consts.NodeProvisionerKarpenter }()
+		byoCtx := testCtx(withClient(client), withNodeProvisioner(env.NodeProvisionerBYO), nodeClasses)
 
 		ws := baseWorkspace.DeepCopy()
 		ws.Annotations = map[string]string{AnnotationNodeClassName: "someone-elses-nodeclass"}
-		if errs := ws.Validate(context.Background()); errs != nil {
+		if errs := ws.Validate(byoCtx); errs != nil {
 			t.Errorf("Validate() unexpected error for non-karpenter provisioner: %v", errs)
 		}
 	})
@@ -2264,7 +2208,7 @@ func TestWorkspaceValidateNodeClassNameAnnotation(t *testing.T) {
 		old := baseWorkspace.DeepCopy()
 		old.Annotations = map[string]string{AnnotationNodeClassName: "legacy-nodeclass"}
 		ws := old.DeepCopy()
-		errs := ws.Validate(apis.WithinUpdate(context.Background(), old))
+		errs := ws.Validate(apis.WithinUpdate(ctx, old))
 		if errs != nil {
 			t.Errorf("Validate() unexpected error for unchanged annotation: %v", errs)
 		}
@@ -2274,7 +2218,7 @@ func TestWorkspaceValidateNodeClassNameAnnotation(t *testing.T) {
 		old := baseWorkspace.DeepCopy()
 		ws := old.DeepCopy()
 		ws.Annotations = map[string]string{AnnotationNodeClassName: "someone-elses-nodeclass"}
-		errs := ws.Validate(apis.WithinUpdate(context.Background(), old))
+		errs := ws.Validate(apis.WithinUpdate(ctx, old))
 		if errs == nil || !strings.Contains(errs.Error(), AnnotationNodeClassName) {
 			t.Errorf("Validate() expected a %s error when the annotation changes to a disallowed value, got %v",
 				AnnotationNodeClassName, errs)
@@ -2283,15 +2227,13 @@ func TestWorkspaceValidateNodeClassNameAnnotation(t *testing.T) {
 }
 
 func TestWorkspaceCapacityTypeAnnotation(t *testing.T) {
-	originalProvisioner := consts.ActiveNodeProvisioner
-	consts.ActiveNodeProvisioner = consts.NodeProvisionerKarpenter
-	t.Cleanup(func() { consts.ActiveNodeProvisioner = originalProvisioner })
+	ctx := testCtx(withNodeProvisioner(env.NodeProvisionerKarpenter))
 
-	for _, value := range []string{"", consts.KarpenterCapacityTypeOnDemand, consts.KarpenterCapacityTypeSpot} {
+	for _, value := range []string{"", CapacityTypeOnDemand, CapacityTypeSpot} {
 		ws := &Workspace{ObjectMeta: metav1.ObjectMeta{
 			Annotations: map[string]string{AnnotationCapacityType: value},
 		}}
-		if errs := ws.validateCapacityTypeAnnotation(); errs != nil {
+		if errs := ws.validateCapacityTypeAnnotation(ctx); errs != nil {
 			t.Errorf("validateCapacityTypeAnnotation() rejected %q: %v", value, errs)
 		}
 	}
@@ -2299,17 +2241,17 @@ func TestWorkspaceCapacityTypeAnnotation(t *testing.T) {
 	invalid := &Workspace{ObjectMeta: metav1.ObjectMeta{
 		Annotations: map[string]string{AnnotationCapacityType: "reserved"},
 	}}
-	if errs := invalid.validateCapacityTypeAnnotation(); errs == nil {
+	if errs := invalid.validateCapacityTypeAnnotation(ctx); errs == nil {
 		t.Fatal("validateCapacityTypeAnnotation() accepted an unsupported value")
 	}
 
 	t.Run("valid value is immutable", func(t *testing.T) {
 		old := &Workspace{ObjectMeta: metav1.ObjectMeta{
-			Annotations: map[string]string{AnnotationCapacityType: consts.KarpenterCapacityTypeOnDemand},
+			Annotations: map[string]string{AnnotationCapacityType: CapacityTypeOnDemand},
 		}}
 		updated := old.DeepCopy()
-		updated.Annotations[AnnotationCapacityType] = consts.KarpenterCapacityTypeSpot
-		if errs := updated.validateCapacityTypeAnnotationUpdate(old); errs == nil {
+		updated.Annotations[AnnotationCapacityType] = CapacityTypeSpot
+		if errs := updated.validateCapacityTypeAnnotationUpdate(ctx, old); errs == nil {
 			t.Fatal("validateCapacityTypeAnnotationUpdate() allowed a valid capacity type to change")
 		}
 	})
@@ -2317,16 +2259,14 @@ func TestWorkspaceCapacityTypeAnnotation(t *testing.T) {
 	t.Run("invalid legacy value can be repaired", func(t *testing.T) {
 		old := invalid.DeepCopy()
 		updated := old.DeepCopy()
-		updated.Annotations[AnnotationCapacityType] = consts.KarpenterCapacityTypeOnDemand
-		if errs := updated.validateCapacityTypeAnnotationUpdate(old); errs != nil {
+		updated.Annotations[AnnotationCapacityType] = CapacityTypeOnDemand
+		if errs := updated.validateCapacityTypeAnnotationUpdate(ctx, old); errs != nil {
 			t.Errorf("validateCapacityTypeAnnotationUpdate() rejected legacy repair: %v", errs)
 		}
 	})
 
 	t.Run("annotation is inert outside karpenter", func(t *testing.T) {
-		consts.ActiveNodeProvisioner = consts.NodeProvisionerBYO
-		defer func() { consts.ActiveNodeProvisioner = consts.NodeProvisionerKarpenter }()
-		if errs := invalid.validateCapacityTypeAnnotation(); errs != nil {
+		if errs := invalid.validateCapacityTypeAnnotation(testCtx(withNodeProvisioner(env.NodeProvisionerBYO))); errs != nil {
 			t.Errorf("validateCapacityTypeAnnotation() rejected inert annotation: %v", errs)
 		}
 	})
@@ -2335,22 +2275,17 @@ func TestWorkspaceCapacityTypeAnnotation(t *testing.T) {
 func TestWorkspaceValidateNAPFeatureGate(t *testing.T) {
 	RegisterValidationTestModels()
 
-	// Set environment variables
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-	t.Setenv(consts.DefaultReleaseNamespaceEnvVar, DefaultReleaseNamespace)
-
 	// Create fake client with default ConfigMap
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(
 		defaultInferenceConfigMapManifest(),
 	).Build()
-	k8sclient.SetGlobalClient(client)
 
 	tests := []struct {
 		name        string
 		workspace   *Workspace
-		disableNAP  bool // Whether to disable Node Auto-Provisioning
+		provisioner env.NodeProvisioner // NodeProvisionerBYO disables node auto-provisioning
 		expectErrs  bool
 		errContains string
 	}{
@@ -2373,7 +2308,7 @@ func TestWorkspaceValidateNAPFeatureGate(t *testing.T) {
 					},
 				},
 			},
-			disableNAP:  false, // NAP enabled
+			provisioner: env.NodeProvisionerAzureGPU,
 			expectErrs:  true,
 			errContains: "instanceType is required when node auto-provisioning is enabled",
 		},
@@ -2396,7 +2331,7 @@ func TestWorkspaceValidateNAPFeatureGate(t *testing.T) {
 					},
 				},
 			},
-			disableNAP:  false, // NAP enabled
+			provisioner: env.NodeProvisionerAzureGPU,
 			expectErrs:  false,
 			errContains: "",
 		},
@@ -2424,7 +2359,7 @@ func TestWorkspaceValidateNAPFeatureGate(t *testing.T) {
 					},
 				},
 			},
-			disableNAP:  true,
+			provisioner: env.NodeProvisionerBYO,
 			expectErrs:  false,
 			errContains: "",
 		},
@@ -2452,7 +2387,7 @@ func TestWorkspaceValidateNAPFeatureGate(t *testing.T) {
 					},
 				},
 			},
-			disableNAP:  true, // NAP disabled (BYO mode)
+			provisioner: env.NodeProvisionerBYO, // NAP disabled (BYO mode)
 			expectErrs:  false,
 			errContains: "",
 		},
@@ -2460,15 +2395,10 @@ func TestWorkspaceValidateNAPFeatureGate(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Set or reset the feature gate
-			originalFeatureGate := featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning]
-			featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = tc.disableNAP
-			defer func() {
-				featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = originalFeatureGate
-			}()
+			ctx := testCtx(withClient(client), withNodeProvisioner(tc.provisioner))
 
 			// For BYO scenarios, set up fake nodes if needed
-			if tc.disableNAP && tc.workspace.Resource.LabelSelector != nil {
+			if tc.provisioner == env.NodeProvisionerBYO && tc.workspace.Resource.LabelSelector != nil {
 				// Create a test node that matches the label selector
 				testNode := v1.Node{
 					ObjectMeta: metav1.ObjectMeta{
@@ -2489,11 +2419,11 @@ func TestWorkspaceValidateNAPFeatureGate(t *testing.T) {
 					defaultInferenceConfigMapManifest(),
 					&testNode,
 				).Build()
-				k8sclient.SetGlobalClient(client)
+				ctx = testCtx(withClient(client), withNodeProvisioner(tc.provisioner))
 			}
 
 			// Call the full Validate method
-			errs := tc.workspace.Validate(context.Background())
+			errs := tc.workspace.Validate(ctx)
 			hasErrs := errs != nil
 
 			if hasErrs != tc.expectErrs {
@@ -2532,23 +2462,18 @@ func TestWorkspaceValidateDeletingSkipsValidation(t *testing.T) {
 func TestWorkspaceValidateUpdate(t *testing.T) {
 	RegisterValidationTestModels()
 
-	// Set environment variables
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-	t.Setenv(consts.DefaultReleaseNamespaceEnvVar, DefaultReleaseNamespace)
-
 	// Create fake client
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(
 		defaultInferenceConfigMapManifest(),
 	).Build()
-	k8sclient.SetGlobalClient(client)
 
 	tests := []struct {
 		name         string
 		oldWorkspace *Workspace
 		newWorkspace *Workspace
-		disableNAP   bool // Whether to disable Node Auto-Provisioning
+		provisioner  env.NodeProvisioner // NodeProvisionerBYO disables node auto-provisioning
 		expectErrs   bool
 		errFields    []string // Fields we expect to have errors
 		errContent   string
@@ -2661,25 +2586,15 @@ func TestWorkspaceValidateUpdate(t *testing.T) {
 					},
 				},
 			},
-			disableNAP: true,  // Upgrading to v0.8 with disableNAP=true
-			expectErrs: false, // Should NOT fail during UPDATE when clearing instanceType
+			provisioner: env.NodeProvisionerBYO, // Upgrading to v0.8 with disableNAP=true
+			expectErrs:  false,                  // Should NOT fail during UPDATE when clearing instanceType
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Set or reset the feature gate if specified
-			if tt.disableNAP {
-				originalFeatureGate := featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning]
-				featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = true
-				defer func() {
-					featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = originalFeatureGate
-				}()
-			}
-
 			// Call Validate with baseline to simulate UPDATE operation
-			ctx := context.Background()
-			ctx = apis.WithinUpdate(ctx, tt.oldWorkspace)
+			ctx := apis.WithinUpdate(testCtx(withClient(client), withNodeProvisioner(tt.provisioner)), tt.oldWorkspace)
 			errs := tt.newWorkspace.Validate(ctx)
 			hasErrs := errs != nil
 
@@ -2703,16 +2618,12 @@ func TestWorkspaceValidateUpdate(t *testing.T) {
 
 func TestTuningSpecValidateCreate(t *testing.T) {
 	RegisterValidationTestModels()
-	// Set ReleaseNamespace Env
-	t.Setenv(consts.DefaultReleaseNamespaceEnvVar, DefaultReleaseNamespace)
 
 	// Create fake client with default ConfigMap
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(defaultConfigMapManifest(), qloraConfigMapManifest()).Build()
-	k8sclient.SetGlobalClient(client)
-	// Include client in ctx
-	ctx := context.Background()
+	ctx := testCtx(withClient(client))
 
 	tests := []struct {
 		name       string
@@ -3254,11 +3165,6 @@ func TestDataDestinationValidateUpdate(t *testing.T) {
 
 func TestInferenceConfigMapValidation(t *testing.T) {
 	RegisterValidationTestModels()
-	ctx := context.Background()
-
-	// Set environment variables
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-	t.Setenv(consts.DefaultReleaseNamespaceEnvVar, DefaultReleaseNamespace)
 
 	// Create fake client with test ConfigMaps
 	scheme := runtime.NewScheme()
@@ -3293,7 +3199,7 @@ vllm:
 			},
 		},
 	).Build()
-	k8sclient.SetGlobalClient(client)
+	ctx := testCtx(withClient(client))
 
 	tests := []struct {
 		name       string
@@ -3369,24 +3275,13 @@ vllm:
 
 func TestWorkspaceValidateStreamingCSIDriver(t *testing.T) {
 	RegisterValidationTestModels()
-	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
-
-	// Force gates: ModelStreaming on (so the check runs), vLLM on (so runtime resolves to vllm by default).
-	origStream := featuregates.FeatureGates[consts.FeatureFlagModelStreaming]
-	origVLLM := featuregates.FeatureGates[consts.FeatureFlagVLLM]
-	featuregates.FeatureGates[consts.FeatureFlagModelStreaming] = true
-	featuregates.FeatureGates[consts.FeatureFlagVLLM] = true
-	defer func() {
-		featuregates.FeatureGates[consts.FeatureFlagModelStreaming] = origStream
-		featuregates.FeatureGates[consts.FeatureFlagVLLM] = origVLLM
-	}()
 
 	// Fake client with NO CSIDriver object -> streaming (vllm) workspaces should be rejected,
 	// transformers/disabled workspaces should pass (they short-circuit before the lookup).
 	scheme := runtime.NewScheme()
 	_ = storagev1.AddToScheme(scheme)
 	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-	k8sclient.SetGlobalClient(cl)
+	ctx := testCtx(withClient(cl), withFeatures(env.Features{ModelStreaming: true}))
 
 	presetSpec := &InferenceSpec{Preset: &PresetSpec{PresetMeta: PresetMeta{Name: ModelName("test-validation")}}}
 
@@ -3404,13 +3299,13 @@ func TestWorkspaceValidateStreamingCSIDriver(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			anns := map[string]string{AnnotationWorkspaceRuntime: tc.runtimeAnn}
 			if tc.streamingAnn != "" {
-				anns[mmconsts.AnnotationModelStreaming] = tc.streamingAnn
+				anns[AnnotationModelStreaming] = tc.streamingAnn
 			}
 			w := &Workspace{
 				ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "default", Annotations: anns},
 				Inference:  presetSpec,
 			}
-			err := w.validateStreamingCSIDriver(context.Background())
+			err := w.validateStreamingCSIDriver(ctx)
 			if (err != nil) != tc.wantErr {
 				t.Errorf("validateStreamingCSIDriver() err=%v wantErr=%v", err, tc.wantErr)
 			}
@@ -3545,16 +3440,11 @@ func TestValidateCreate_InvalidSpeculativeDecodingValueReportedOnce(t *testing.T
 // Existing label-only workloads must not depend on the admission-time node inventory
 // for metadata changes or ordinary same-runtime image upgrades.
 func TestValidateUpdateLabelOnlyDoesNotRevalidateNodeInventory(t *testing.T) {
-	oldNAP, oldClient := featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning], k8sclient.Client
-	t.Cleanup(func() {
-		featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning], k8sclient.Client = oldNAP, oldClient
-	})
-	featuregates.FeatureGates[consts.FeatureFlagDisableNodeAutoProvisioning] = true
 	scheme := runtime.NewScheme()
 	if err := v1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	k8sclient.Client = fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		if _, ok := list.(*v1.NodeList); ok {
 			t.Error("update must not list nodes for create-time CPU validation")
 		}
@@ -3572,9 +3462,351 @@ func TestValidateUpdateLabelOnlyDoesNotRevalidateNodeInventory(t *testing.T) {
 			if !preset {
 				updated.Inference.Template.Spec.Containers[0].Image = "example.com/cpu:v2"
 			}
-			if errs := updated.ValidateUpdate(context.Background(), old); errs != nil {
+			if errs := updated.ValidateUpdate(testCtx(withClient(kubeClient), withNodeProvisioner(env.NodeProvisionerBYO)), old); errs != nil {
 				t.Fatalf("ordinary CPU update rejected: %v", errs)
 			}
 		})
+	}
+}
+
+func TestTuningSpecValidateCreateUnknownReleaseNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	ctx := testCtx(
+		withClient(fake.NewClientBuilder().WithScheme(scheme).Build()),
+		func(e *env.Env) { e.ReleaseNamespace = "" },
+	)
+	spec := &TuningSpec{Method: TuningMethodLora}
+	errs := spec.validateCreate(ctx, "default")
+	if errs == nil || !strings.Contains(errs.Error(), "Failed to determine release namespace") {
+		t.Fatalf("validateCreate() error = %v, want release namespace error", errs)
+	}
+}
+
+func TestValidateCreateWithInferenceBYOWithoutClient(t *testing.T) {
+	RegisterValidationTestModels()
+	r := &ResourceSpec{
+		Count:         pointerToInt(1),
+		LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"pool": "gpu"}},
+	}
+	spec := &InferenceSpec{Preset: &PresetSpec{PresetMeta: PresetMeta{Name: "test-validation"}}}
+	errs := r.validateCreateWithInference(testCtx(withNodeProvisioner(env.NodeProvisionerBYO)), spec, false, model.RuntimeNameVLLM, "")
+	if errs == nil || !strings.Contains(errs.Error(), env.ErrNoClient.Error()) {
+		t.Fatalf("validateCreateWithInference() error = %v, want missing client error", errs)
+	}
+}
+
+func TestValidateTrainingArgsOutputDir(t *testing.T) {
+	tests := []struct {
+		name      string
+		outputDir string
+		wantErr   bool
+	}{
+		{name: "relative dir", outputDir: "out"},
+		{name: "absolute dir under base", outputDir: "/mnt/out"},
+		{name: "absolute path sharing base prefix is joined under base", outputDir: "/mnt-evil/x"},
+		{name: "sibling of base via traversal", outputDir: "../mnt-evil", wantErr: true},
+		{name: "sibling of base via traversal from base", outputDir: "/mnt/../mnt-evil", wantErr: true},
+		{name: "outside base via traversal from base", outputDir: "/mnt/../etc", wantErr: true},
+		{name: "base itself", outputDir: "/mnt", wantErr: true},
+		{name: "empty", outputDir: "", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := &v1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: "cm", Namespace: "ns"},
+				Data: map[string]string{
+					"training_config.yaml": fmt.Sprintf("training_config:\n  TrainingArguments:\n    output_dir: %q\n", tc.outputDir),
+				},
+			}
+			if err := validateTrainingArgsViaConfigMap(cm); (err != nil) != tc.wantErr {
+				t.Errorf("validateTrainingArgsViaConfigMap(%q) err=%v wantErr=%v", tc.outputDir, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+const (
+	childImmutableMsg = "adapters are immutable on a Workspace created by an InferenceSet"
+	servedNameMsg     = "must not set served-model-name"
+)
+
+func imageAdapter(name string) AdapterSpec {
+	return AdapterSpec{Source: &DataSource{Name: name, Image: "registry.example.com/" + name + ":1"}}
+}
+
+func volumeAdapter(name string, vs *v1.VolumeSource) AdapterSpec {
+	return AdapterSpec{Source: &DataSource{Name: name, Volume: vs}}
+}
+
+var (
+	pvcVolume      = &v1.VolumeSource{PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: "adapters"}}
+	hostPathVolume = &v1.VolumeSource{HostPath: &v1.HostPathVolumeSource{Path: "/adapters"}}
+)
+
+func prefixWorkspace(preset string, annotations map[string]string, adapters ...AdapterSpec) *Workspace {
+	return &Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "kaito", Annotations: annotations},
+		Resource:   ResourceSpec{InstanceType: "Standard_NC24ads_A100_v4", Count: pointerToInt(1)},
+		Inference: &InferenceSpec{
+			Preset:   &PresetSpec{PresetMeta: PresetMeta{Name: ModelName(preset)}},
+			Adapters: adapters,
+		},
+	}
+}
+
+func inferenceConfigMap(name, vllmYAML string) *v1.ConfigMap {
+	return &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kaito"},
+		Data:       map[string]string{"inference_config.yaml": "vllm:\n" + vllmYAML},
+	}
+}
+
+func adapterTestCtx(t *testing.T) context.Context {
+	t.Helper()
+	RegisterValidationTestModels()
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(
+		inferenceConfigMap("override-dash", "  served-model-name: other\n"),
+		inferenceConfigMap("override-underscore", "  served_model_name: other\n"),
+		inferenceConfigMap("plain", "  max-model-len: \"2048\"\n"),
+	).Build()
+	return testCtx(withClient(cl))
+}
+
+func errString(err *apis.FieldError) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func assertContains(t *testing.T, err *apis.FieldError, want string, expect bool) {
+	t.Helper()
+	if got := strings.Contains(errString(err), want); got != expect {
+		t.Fatalf("error containing %q = %v, want %v; err: %v", want, got, expect, err)
+	}
+}
+
+func TestWorkspaceValidateAdapterCreateRules(t *testing.T) {
+	ctx := adapterTestCtx(t)
+	t.Run("invalid adapter name rejected on create", func(t *testing.T) {
+		ws := prefixWorkspace("test-vllm-only", nil, imageAdapter("Bad_Name"))
+		assertContains(t, ws.Validate(ctx), "adapters.source.name", true)
+	})
+	t.Run("nil adapter source rejected on create without panic", func(t *testing.T) {
+		ws := prefixWorkspace("test-vllm-only", nil, AdapterSpec{}, imageAdapter("a"))
+		assertContains(t, ws.Validate(ctx), "missing field(s): inference.Source", true)
+	})
+	t.Run("nil adapter source rejected on update without panic", func(t *testing.T) {
+		old := prefixWorkspace("test-vllm-only", nil, imageAdapter("a"))
+		ws := prefixWorkspace("test-vllm-only", nil, AdapterSpec{}, imageAdapter("a"))
+		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), "missing field(s): inference.Source", true)
+	})
+}
+
+func TestWorkspaceValidateAdapterVolumeAllowlist(t *testing.T) {
+	ctx := adapterTestCtx(t)
+	const notSupported = `adapter volume type "hostPath" is not supported`
+	t.Run("hostPath rejected on create", func(t *testing.T) {
+		ws := prefixWorkspace("test-vllm-only", nil, volumeAdapter("a", hostPathVolume))
+		err := ws.Validate(ctx)
+		assertContains(t, err, notSupported, true)
+		assertContains(t, err, "inference.adapters[0].source.volumeSource", true)
+	})
+	t.Run("pvc accepted on create", func(t *testing.T) {
+		ws := prefixWorkspace("test-vllm-only", nil, volumeAdapter("a", pvcVolume))
+		assertContains(t, ws.Validate(ctx), "adapter volume", false)
+	})
+	t.Run("existing hostPath adapter stays updatable", func(t *testing.T) {
+		old := prefixWorkspace("test-vllm-only", nil, volumeAdapter("a", hostPathVolume))
+		ws := prefixWorkspace("test-vllm-only", map[string]string{"unrelated": "x"}, volumeAdapter("a", hostPathVolume))
+		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), notSupported, false)
+	})
+	t.Run("new hostPath adapter rejected on update", func(t *testing.T) {
+		old := prefixWorkspace("test-vllm-only", nil, volumeAdapter("a", pvcVolume))
+		ws := prefixWorkspace("test-vllm-only", nil, volumeAdapter("a", pvcVolume), volumeAdapter("b", hostPathVolume))
+		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), notSupported, true)
+	})
+}
+
+func TestWorkspaceValidateInferenceSetChildAdapterUpdate(t *testing.T) {
+	ctx := adapterTestCtx(t)
+	childMeta := func(ws *Workspace) *Workspace {
+		ws.Labels = map[string]string{WorkspaceCreatedByInferenceSetLabel: "is1"}
+		return ws
+	}
+	tests := []struct {
+		name   string
+		old    *Workspace
+		new    *Workspace
+		reject bool
+	}{
+		{
+			name:   "child adapter added",
+			old:    childMeta(prefixWorkspace("test-vllm-only", nil, imageAdapter("a"))),
+			new:    childMeta(prefixWorkspace("test-vllm-only", nil, imageAdapter("a"), imageAdapter("b"))),
+			reject: true,
+		},
+		{
+			name:   "child label removed in the same update",
+			old:    childMeta(prefixWorkspace("test-vllm-only", nil, imageAdapter("a"))),
+			new:    prefixWorkspace("test-vllm-only", nil, imageAdapter("b")),
+			reject: true,
+		},
+		{
+			name: "child owned by InferenceSet owner reference only",
+			old: func() *Workspace {
+				ws := prefixWorkspace("test-vllm-only", nil, imageAdapter("a"))
+				ws.OwnerReferences = []metav1.OwnerReference{{APIVersion: GroupVersion.String(), Kind: "InferenceSet", Name: "is1"}}
+				return ws
+			}(),
+			new:    prefixWorkspace("test-vllm-only", nil),
+			reject: true,
+		},
+		{
+			name: "child metadata update by controller",
+			old:  childMeta(prefixWorkspace("test-vllm-only", nil, imageAdapter("a"))),
+			new: func() *Workspace {
+				ws := childMeta(prefixWorkspace("test-vllm-only", map[string]string{AnnotationEnableSpeculativeDecoding: "true"}, imageAdapter("a")))
+				ws.Labels["team"] = "x"
+				return ws
+			}(),
+		},
+		{
+			name: "standalone adapter update",
+			old:  prefixWorkspace("test-vllm-only", nil, imageAdapter("a")),
+			new:  prefixWorkspace("test-vllm-only", nil, imageAdapter("b")),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertContains(t, tt.new.Validate(apis.WithinUpdate(ctx, tt.old)), childImmutableMsg, tt.reject)
+		})
+	}
+}
+
+func TestWorkspaceValidateAdapterNamePrefixConfig(t *testing.T) {
+	ctx := adapterTestCtx(t)
+	withConfig := func(ws *Workspace, cm string) *Workspace {
+		ws.Inference.Config = cm
+		return ws
+	}
+	t.Run("create rejects served-model-name override", func(t *testing.T) {
+		for _, cm := range []string{"override-dash", "override-underscore"} {
+			ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), cm)
+			assertContains(t, ws.Validate(ctx), servedNameMsg, true)
+		}
+	})
+	t.Run("create allows override without adapters", func(t *testing.T) {
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil), "override-dash")
+		assertContains(t, ws.Validate(ctx), servedNameMsg, false)
+	})
+	t.Run("create allows override on the transformers runtime", func(t *testing.T) {
+		ws := withConfig(prefixWorkspace("test-validation",
+			map[string]string{AnnotationWorkspaceRuntime: string(model.RuntimeNameHuggingfaceTransformers)}, imageAdapter("a")), "override-dash")
+		assertContains(t, ws.Validate(ctx), servedNameMsg, false)
+	})
+	t.Run("create allows config without the override", func(t *testing.T) {
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "plain")
+		assertContains(t, ws.Validate(ctx), servedNameMsg, false)
+	})
+	t.Run("update adding adapters rejects override", func(t *testing.T) {
+		old := withConfig(prefixWorkspace("test-vllm-only", nil), "override-dash")
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-dash")
+		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), servedNameMsg, true)
+	})
+	t.Run("update switching config to an override is rejected", func(t *testing.T) {
+		old := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "plain")
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-underscore")
+		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), servedNameMsg, true)
+	})
+	t.Run("unrelated update is not blocked by a later ConfigMap override", func(t *testing.T) {
+		old := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-dash")
+		ws := withConfig(prefixWorkspace("test-vllm-only", nil, imageAdapter("a")), "override-dash")
+		ws.Labels = map[string]string{"team": "x"}
+		assertContains(t, ws.Validate(apis.WithinUpdate(ctx, old)), servedNameMsg, false)
+	})
+}
+
+func TestValidateAdapterVolumeSources(t *testing.T) {
+	twoTypes := &v1.VolumeSource{
+		PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: "c"},
+		NFS:                   &v1.NFSVolumeSource{Server: "s", Path: "/p"},
+	}
+	tests := []struct {
+		name    string
+		volume  *v1.VolumeSource
+		wantErr string
+	}{
+		{name: "csi", volume: &v1.VolumeSource{CSI: &v1.CSIVolumeSource{Driver: "d"}}},
+		{name: "azureFile", volume: &v1.VolumeSource{AzureFile: &v1.AzureFileVolumeSource{}}},
+		{name: "nfs", volume: &v1.VolumeSource{NFS: &v1.NFSVolumeSource{}}},
+		{name: "emptyDir rejected", volume: &v1.VolumeSource{EmptyDir: &v1.EmptyDirVolumeSource{}}, wantErr: `"emptyDir" is not supported`},
+		{name: "no type", volume: &v1.VolumeSource{}, wantErr: "must set one of"},
+		{name: "two types", volume: twoTypes, wantErr: "exactly one volume type"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateAdapterVolumeSources([]AdapterSpec{volumeAdapter("a", tt.volume)}, nil)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			assertContains(t, err, tt.wantErr, true)
+		})
+	}
+	t.Run("changed to hostPath rejected on update", func(t *testing.T) {
+		err := validateAdapterVolumeSources(
+			[]AdapterSpec{volumeAdapter("a", hostPathVolume)}, []AdapterSpec{volumeAdapter("a", pvcVolume)})
+		assertContains(t, err, "hostPath", true)
+	})
+	t.Run("error path keeps the index after a nil-source adapter", func(t *testing.T) {
+		err := validateAdapterVolumeSources(
+			[]AdapterSpec{{}, volumeAdapter("a", hostPathVolume)}, nil)
+		if err == nil {
+			t.Fatal("expected hostPath to be rejected")
+		}
+		if msg := err.Error(); !strings.Contains(msg, "adapters[1].source.volumeSource") || strings.Contains(msg, "adapters[0]") {
+			t.Errorf("want the error at adapters[1], got: %s", msg)
+		}
+	})
+}
+
+func TestIsInferenceSetOwned(t *testing.T) {
+	tests := []struct {
+		name string
+		obj  metav1.ObjectMeta
+		want bool
+	}{
+		{name: "plain", obj: metav1.ObjectMeta{}},
+		{name: "label", obj: metav1.ObjectMeta{Labels: map[string]string{WorkspaceCreatedByInferenceSetLabel: "is1"}}, want: true},
+		{name: "kaito owner", obj: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{APIVersion: "kaito.sh/v1alpha1", Kind: "InferenceSet"}}}, want: true},
+		{name: "foreign group owner", obj: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{APIVersion: "other.io/v1", Kind: "InferenceSet"}}}},
+		{name: "other kind", obj: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{APIVersion: "kaito.sh/v1beta1", Kind: "MultiRoleInference"}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isInferenceSetOwned(&tt.obj); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHasServedModelNameOverride(t *testing.T) {
+	for k, want := range map[string]bool{
+		"served-model-name":   true,
+		"served_model_name":   true,
+		"--served-model-name": true,
+		"max-model-len":       false,
+		"served-model":        false,
+	} {
+		if got := hasServedModelNameOverride(map[string]string{k: "x"}); got != want {
+			t.Errorf("%q: got %v, want %v", k, got, want)
+		}
 	}
 }

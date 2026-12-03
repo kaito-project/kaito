@@ -20,11 +20,16 @@ import (
 
 	"github.com/robfig/cron/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	"knative.dev/pkg/apis"
 )
+
+// adaptersImmutableMessage is reported when an InferenceSet update changes
+// its adapters.
+const adaptersImmutableMessage = "adapters are immutable; delete and recreate the InferenceSet"
 
 func (is *InferenceSet) SupportedVerbs() []admissionregistrationv1.OperationType {
 	return []admissionregistrationv1.OperationType{
@@ -46,9 +51,13 @@ func (is *InferenceSet) Validate(ctx context.Context) (errs *apis.FieldError) {
 	if apis.GetBaseline(ctx) == nil {
 		klog.V(2).InfoS("Validate creation", "inferenceset", fmt.Sprintf("%s/%s", is.Namespace, is.Name))
 		errs = errs.Also(is.validateCreate().ViaField("spec"))
+		errs = errs.Also(is.validateAdapterVolumes())
 	} else {
 		klog.V(2).InfoS("Validate update", "inferenceset", fmt.Sprintf("%s/%s", is.Namespace, is.Name))
 		errs = errs.Also(validateInferenceSetMaintenanceWindow(is.Spec.AutoUpgrade).ViaField("spec"))
+		if old, ok := apis.GetBaseline(ctx).(*InferenceSet); ok {
+			errs = errs.Also(is.validateAdapterImmutability(old))
+		}
 	}
 	// Template-level rules (instanceType, partition, annotations, inference
 	// immutability, ...) are enforced by validating the child Workspace this
@@ -63,7 +72,7 @@ func (is *InferenceSet) Validate(ctx context.Context) (errs *apis.FieldError) {
 // ValidateInferenceSetWorkspace validates the child Workspace an InferenceSet
 // would create, using the admission baseline in ctx (if any) as the previous
 // InferenceSet. Returned errors are rooted at the InferenceSet. It is assigned
-// at startup (see pkg/workspace/webhooks) to a controller-side implementation,
+// at startup (see internal/webhook/workspace) to a controller-side implementation,
 // avoiding an import cycle with the util package that builds the Workspace.
 var ValidateInferenceSetWorkspace func(ctx context.Context, is *InferenceSet) *apis.FieldError
 
@@ -126,4 +135,21 @@ func validateInferenceSetMaintenanceWindow(autoUpgrade *AutoUpgradePolicy) (errs
 			"must be a positive duration"))
 	}
 	return errs
+}
+
+// validateAdapterVolumes enforces the adapter volume allowlist. It runs only on
+// create because adapters are immutable afterwards.
+func (is *InferenceSet) validateAdapterVolumes() *apis.FieldError {
+	return validateAdapterVolumeSources(is.Spec.Template.Inference.Adapters, nil).
+		ViaField("spec", "template", "inference")
+}
+
+// validateAdapterImmutability rejects changes to the template adapters, which
+// would otherwise roll out per replica and briefly serve different adapter
+// sets behind one endpoint.
+func (is *InferenceSet) validateAdapterImmutability(old *InferenceSet) *apis.FieldError {
+	if apiequality.Semantic.DeepEqual(is.Spec.Template.Inference.Adapters, old.Spec.Template.Inference.Adapters) {
+		return nil
+	}
+	return apis.ErrGeneric(adaptersImmutableMessage, "spec.template.inference.adapters")
 }

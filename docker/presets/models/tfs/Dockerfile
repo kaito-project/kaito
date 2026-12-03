@@ -6,7 +6,6 @@
 FROM python:3.12-slim-bookworm AS dependencies
 
 ARG MODEL_TYPE
-ARG VERSION
 
 # https://docs.ray.io/en/latest/cluster/usage-stats.html
 ENV RAY_USAGE_STATS_ENABLED="1"
@@ -112,4 +111,7 @@ ADD presets/workspace/inference/chat_templates /workspace/chat_templates
 RUN ln -s /workspace/weights /workspace/tfs/weights && \
     ln -s /workspace/weights /workspace/vllm/weights
 
+# Declared last: a build argument is part of the cache key of every later RUN,
+# so declaring it earlier would rebuild the dependency layers for each version.
+ARG VERSION
 RUN echo $VERSION > /workspace/version.txt

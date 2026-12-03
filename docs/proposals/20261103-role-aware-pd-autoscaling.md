@@ -147,6 +147,31 @@ Align API markers and base/Helm CRDs, removing unconditional replica defaults fr
 
 Use `autoscaling.kaito.sh/external-roles`, a strict JSON list such as `["decode"]`, to distinguish external intent from legacy omission. Entries must be unique existing roles with nil replicas and no managed policy. Preserve previously persisted nil roles through baseline-aware updates or migration. Switching managed → external must add this marker when removing policy; switching to fixed must set explicit replicas. Keep control annotations out of workload templates.
 
+### CRD Changes
+
+The annotation-based policy avoids new autoscaling **spec** fields, but implementing this design still changes two KAITO CRDs: `MultiRoleInference` and `InferenceSet`.
+
+| Resource / field | Current schema | Proposed change |
+| --- | --- | --- |
+| `MultiRoleInference.spec.roles[].replicas` (`v1alpha1`) | Optional integer, minimum 1. The Go type and base CRD have no unconditional default, but the Helm CRD sets `default: 1`. | Remove the Helm default and keep both schemas aligned: optional, minimum 1, **no schema default**. Persist the legacy fixed-mode default through mode-aware mutating admission; preserve nil for managed/external roles. No field type change is needed. |
+| `MultiRoleInference.status.roles[]` (`v1alpha1`) | Does not exist; status currently contains only `conditions` and `observedGeneration`. | Add optional per-role status, keyed by `type`, for replica ownership, accepted policy, resource identity, metric coverage, and handoff/drain conditions. Keep the existing top-level fields. |
+| `InferenceSet.status.drain` (`v1alpha1` and `v1beta1`) | Does not exist; current replica/condition status cannot identify a persisted drain attempt. | Add an optional controller-owned drain record for the single active candidate in each managed role. Persist this before changing routing, and clear it after completed deletion or canceled-drain routing recovery. |
+
+**New status fields:**
+
+- `MultiRoleInference.status.roles[]`: `type` (`prefill` or `decode`), `mode` (`fixed`, `managed`, or `external`), `appliedPolicyDigest`, `inferenceSetRef`, `scaledObjectRef`, `hpaRef`, `desiredReplicas`, `readyReplicas`, `metrics`, and `conditions`. Resource references retain name/UID for cleanup across recreation or policy removal; retain handoff state until the previous writer releases control. `metrics` contains `lastSampleTime`, `expectedWorkspaces`, and `sampledWorkspaces`; unknown observations remain unset, not synthetic zero load. Use a list-map keyed by `type` and standard `metav1.Condition` entries keyed by condition type.
+- `InferenceSet.status.drain`: `drainID`, `workspaceRef` (name/UID), `targetReplicas`, `policyDigest`, `phase`, `startedAt`, `acknowledgedAt`, and `conditions`. The candidate/attempt identity must match the serving acknowledgment; revalidate freshness and routing exclusion before deletion rather than trusting a stored timestamp alone. Only the InferenceSet controller writes this record; it observes the serving components' drain acknowledgment through their integration contract. MRI summarizes this state rather than maintaining a second drain state machine.
+
+All new status containers are optional for existing objects. Add the drain schema to **both served InferenceSet versions** so version round-trips do not prune it. The changes require updates to:
+
+- API types and generated deepcopy code under `api/v1alpha1/` and `api/v1beta1/`.
+- `config/crd/bases/kaito.sh_multiroleinferences.yaml` and `charts/kaito/workspace/templates/kaito.sh_multiroleinferences.yaml`.
+- `config/crd/bases/kaito.sh_inferencesets.yaml` and `charts/kaito/workspace/templates/kaito.sh_inferencesets.yaml`.
+
+**Unchanged schema:** retain `InferenceSet.spec.replicas` (including its default of 1 and minimum of 0), `status.replicas`, `status.readyReplicas`, `status.selector`, and the existing `/scale` paths. Managed policies impose positive bounds without changing standalone InferenceSet semantics. No new resource kind, API version, MRI `/scale`, Workspace CRD field, or KEDA CRD modification is required. The role policy and external-role marker remain metadata annotations; they do not add typed spec fields.
+
+**Non-CRD work:** policy parsing/validation, persisted mode-aware mutation and webhook registration/configuration, child annotation projection, scaler predicates/cleanup, and router/engine drain integration remain controller/webhook changes. Update CRDs and admission together before enabling managed policies; test status round-trips through both served InferenceSet versions as well as persisted MRI defaults.
+
 ## Controller-Generated Resources
 
 ### 1. Child InferenceSet Annotations
@@ -159,7 +184,7 @@ For each opted-in child, the scaler reconciles a ScaledObject targeting that chi
 
 ### 3. MRI Status
 
-MRI writes per-role mode, applied digest, child/scaler reference, desired/ready replicas, metric freshness/coverage, and policy/scaler/metric/control-release/drain conditions. Keep these separate from serving readiness. Use owner-scoped access and avoid unconditional KEDA watches when the optional integration is absent. Operators must stop external writers that cannot be discovered as Kubernetes autoscalers.
+MRI writes the new `status.roles[]` fields defined under [CRD Changes](#crd-changes), including per-role mode, applied digest, resource references, desired/ready replicas, metric freshness/coverage, and policy/scaler/metric/control-release/drain conditions. Keep these separate from serving readiness. Use owner-scoped access and avoid unconditional KEDA watches when the optional integration is absent. Operators must stop external writers that cannot be discovered as Kubernetes autoscalers.
 
 ## KEDA Autoscaling Integration
 
@@ -189,7 +214,7 @@ Apply these coverage/error semantics to managed role policies without silently c
 
 A lower HPA replica target is a request to remove capacity, not permission to terminate active inference. The example role averages cannot prove that a particular Workspace has finished generation or KV transfers. For managed roles, add the following deletion gate to **KAITO's InferenceSet controller**; the scaler continues to provide scaling signals and does not select or delete Workspaces.
 
-1. **Select and record a candidate.** When actual replicas exceed the child target, the InferenceSet controller selects one Workspace using its readiness/upgrade-aware selection. Persist the candidate UID and target count as drain state before changing routing, and retain enough ready survivors for the requested count and configured floor.
+1. **Select and record a candidate.** When actual replicas exceed the child target, the InferenceSet controller selects one Workspace using its readiness/upgrade-aware selection. Persist the candidate UID, target count, and attempt identity in `InferenceSet.status.drain` before changing routing, and retain enough ready survivors for the requested count and configured floor.
 2. **Stop new assignments.** KAITO requests the role's router/Endpoint Picker to make that candidate ineligible for new requests. Wait for routing membership to converge, while preserving the endpoint and connections needed to finish accepted requests and KV transfers. Do not delete the Workspace or its pods at this point.
 3. **Wait for completion.** The serving integration must report a fresh acknowledgment for that candidate and drain attempt: no queued/accepted requests, active generation, or outstanding KV transfers remain, and no new assignments can arrive. This requires a drain request/status contract with the router and inference/connector components; scraping a role-average gauge is not sufficient.
 4. **Recheck and delete.** KAITO verifies the same candidate UID, valid acknowledgment, current target, and surviving ready capacity, then deletes that Workspace. Missing/stale status or timeout leaves it running and reports drain pending/failed; timeout must not force deletion. On restart, resume from recorded state. Coordinate with rolling upgrades, and cancel the drain and restore routing if scale-up retains the candidate.
@@ -224,11 +249,11 @@ KAITO already creates role-specific InferenceSets with `/scale` and skips replic
 
 | Phase | Repository | Task | Status |
 | --- | --- | --- | --- |
-| **1. Configuration** | **kaito** | Align [Helm defaults](https://github.com/kaito-project/kaito/blob/main/charts/kaito/workspace/templates/kaito.sh_multiroleinferences.yaml) and the [base CRD](https://github.com/kaito-project/kaito/blob/main/config/crd/bases/kaito.sh_multiroleinferences.yaml); add mode-aware mutation to the currently [validating-only MRI admission](https://github.com/kaito-project/kaito/blob/main/internal/webhook/workspace/webhooks.go). Helm currently defaults omitted/null role counts to one; the base CRD does not. Validate/project role policy, filter workload annotations, and record status/handoffs. | TODO |
+| **1. Configuration** | **kaito** | Align [Helm defaults](https://github.com/kaito-project/kaito/blob/main/charts/kaito/workspace/templates/kaito.sh_multiroleinferences.yaml) and the [base CRD](https://github.com/kaito-project/kaito/blob/main/config/crd/bases/kaito.sh_multiroleinferences.yaml); add mode-aware mutation to the currently [validating-only MRI admission](https://github.com/kaito-project/kaito/blob/main/internal/webhook/workspace/webhooks.go). Helm currently defaults omitted/null role counts to one; the base CRD does not. Add MRI `status.roles[]` and regenerate both CRD manifests; validate/project role policy, filter workload annotations, and record status/handoffs. | TODO |
 | **2. Scaling integration** | **keda-kaito-scaler** | Admit opted-in MRI children through controller predicates, extend cleanup for ordered writer release, and require fresh, complete metric coverage. Current averaging skips failed Services, treats partially missing metrics as zero, and clamps negative averages. | TODO |
 | | **kaito + keda-kaito-scaler** | Wire and verify role-specific engine endpoints, metric identity, and Workspace-level aggregation. | TODO |
-| **3. Safe scale-down** | **kaito**, plus router/engine/connector integration | Implement persisted candidate selection, routing exclusion, drain acknowledgment, and deletion rechecks. Keep managed-role downscale disabled until this contract is available. | TODO |
-| **4. Validation** | **kaito + keda-kaito-scaler** | Test persisted replica modes through base/Helm schemas, single-writer handoffs, restart cleanup, and no downscale on missing/partial/stale metrics. Exercise drain timeout/restart, scale-up cancellation, and rolling upgrades under active requests/KV transfers. Preserve fixed/standalone behavior; compare client latency/errors and GPU cost with fixed capacity. | TODO |
+| **3. Safe scale-down** | **kaito**, plus router/engine/connector integration | Add `InferenceSet.status.drain` to both served versions and regenerate both CRD manifests; implement persisted candidate selection, routing exclusion, drain acknowledgment, and deletion rechecks. Keep managed-role downscale disabled until this contract is available. | TODO |
+| **4. Validation** | **kaito + keda-kaito-scaler** | Test persisted replica modes through base/Helm schemas, new status round-trips through served API versions, single-writer handoffs, restart cleanup, and no downscale on missing/partial/stale metrics. Exercise drain timeout/restart, scale-up cancellation, and rolling upgrades under active requests/KV transfers. Preserve fixed/standalone behavior; compare client latency/errors and GPU cost with fixed capacity. | TODO |
 
 ## References
 

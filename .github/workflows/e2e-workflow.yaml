@@ -39,6 +39,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # This is required for requesting the JWT
+      packages: write # Save base image builds to GHCR for later runs
 
     env:
       TEST_SUITE: ${{ inputs.node_provisioner }}
@@ -74,8 +75,9 @@ jobs:
           fi
 
       - name: Set BUILD_KAITO_BASE_IMAGE
+        if: ${{ inputs.isRelease }}
         run: |
-          # Check if we are missing the kaito-base image. If we are, we should run full e2e tests. Otherwise, run fast e2e tests.
+          # Release runs keep resolving the base image by its tag in MCR.
           BUILD_KAITO_BASE_IMAGE=$(python3 .github/determine_missing_base_images.py | jq -r '.[] | select(.name == "base") | length > 0')
           echo "BUILD_KAITO_BASE_IMAGE=${BUILD_KAITO_BASE_IMAGE}" >> $GITHUB_ENV
 
@@ -91,6 +93,8 @@ jobs:
           k8s_version: ${{ inputs.k8s_version }}
           registry: ${{ inputs.registry }}
           build_kaito_base_image: ${{ env.BUILD_KAITO_BASE_IMAGE }}
+          # Sets BASE_IMAGE_DEPS_CHANGED when the dependency layers differ from main.
+          reuse_kaito_base_image: ${{ !inputs.isRelease }}
 
       - name: Set Registry
         if: ${{ inputs.isRelease }}
@@ -126,7 +130,7 @@ jobs:
           kubectl get pods -n kaito-workspace -o name | grep "^pod/kaito-workspace" | sed 's/^pod\///' | xargs -I {} kubectl logs -n kaito-workspace {}
 
       - name: Run full e2e test
-        if: ${{ (inputs.isRelease || env.BUILD_KAITO_BASE_IMAGE == 'true') && inputs.ginkgo_label != 'AzureLinux' }}
+        if: ${{ (inputs.isRelease || env.BASE_IMAGE_DEPS_CHANGED == 'true') && inputs.ginkgo_label != 'AzureLinux' }}
         run: |
           AI_MODELS_REGISTRY=$E2E_ACR_AMRT_USERNAME.azurecr.io \
           AI_MODELS_REGISTRY_SECRET=$E2E_AMRT_SECRET_NAME \
@@ -139,7 +143,7 @@ jobs:
           E2E_ACR_REGISTRY_SECRET: ${{ env.CLUSTER_NAME }}-acr-secret
 
       - name: Run fast e2e test
-        if: ${{ !inputs.isRelease && env.BUILD_KAITO_BASE_IMAGE != 'true' && inputs.ginkgo_label != 'AzureLinux' }}
+        if: ${{ !inputs.isRelease && env.BASE_IMAGE_DEPS_CHANGED != 'true' && inputs.ginkgo_label != 'AzureLinux' }}
         run: |
           AI_MODELS_REGISTRY=$E2E_ACR_AMRT_USERNAME.azurecr.io \
           AI_MODELS_REGISTRY_SECRET=$E2E_AMRT_SECRET_NAME \

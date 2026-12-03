@@ -35,7 +35,7 @@ KAITO supports LoRA adapters in two ways:
 
 ## Prerequisites
 
-- KAITO operator installed ([installation guide](https://kaito-project.github.io/kaito/docs/installation))
+- KAITO operator installed ([installation guide](https://kaito-project.github.io/kaito.sh/installation))
 - `kubectl` configured for your cluster
 - A container registry (e.g., Azure Container Registry) for storing adapter images
 - (For fine-tuning) A training dataset accessible via URL or PersistentVolumeClaim
@@ -45,7 +45,7 @@ KAITO supports LoRA adapters in two ways:
 
 ## Step 1: Fine-Tune a Model with QLoRA
 
-KAITO supports QLoRA (Quantized LoRA) and standard LoRA fine-tuning through the `Workspace` CRD. The tuning job trains adapter weights and pushes them as a container image to your registry. For full details on fine-tuning configuration (custom hyperparameters, ConfigMaps, etc.), see the [Tuning Guide](https://kaito-project.github.io/kaito/docs/tuning).
+KAITO supports QLoRA (Quantized LoRA) and standard LoRA fine-tuning through the `Workspace` CRD. The tuning job trains adapter weights and pushes them as a container image to your registry. For full details on fine-tuning configuration (custom hyperparameters, ConfigMaps, etc.), see the [Tuning Guide](https://kaito-project.github.io/kaito.sh/tuning).
 
 ### Create the Tuning Workspace
 
@@ -301,7 +301,7 @@ An InferenceSet rejects any change to `spec.template.inference.adapters` (adding
 
 ### Supported Base Models
 
-LoRA adapters can be used with any KAITO preset model that supports adapter injection. Refer to the [supported models list](https://kaito-project.github.io/kaito/docs/presets) for details.
+LoRA adapters can be used with any KAITO preset model that supports adapter injection. Refer to the [supported models list](https://kaito-project.github.io/kaito.sh/presets) for details.
 
 ### Adapter Image Format
 
@@ -405,9 +405,9 @@ Common causes: insufficient GPU memory, dataset download failures, or registry p
 
 ## Further Reading
 
-- [KAITO Inference Presets](https://kaito-project.github.io/kaito/docs/presets)
-- [KAITO Tuning Guide](https://kaito-project.github.io/kaito/docs/tuning)
-- [KAITO Inference Guide](https://kaito-project.github.io/kaito/docs/inference)
+- [KAITO Inference Presets](https://kaito-project.github.io/kaito.sh/presets)
+- [KAITO Tuning Guide](https://kaito-project.github.io/kaito.sh/tuning)
+- [KAITO Inference Guide](https://kaito-project.github.io/kaito.sh/inference)
 - [LoRA Paper](https://arxiv.org/abs/2106.09685)
 - [QLoRA Paper](https://arxiv.org/abs/2305.14314)
 - [PEFT Library](https://github.com/huggingface/peft)

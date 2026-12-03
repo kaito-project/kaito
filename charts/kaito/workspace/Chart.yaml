@@ -28,7 +28,7 @@ annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/links: |
     - name: Documentation
-      url: https://kaito-project.github.io/kaito/docs/
+      url: https://kaito-project.github.io/kaito.sh/
     - name: Examples
       url: https://github.com/kaito-project/kaito/tree/main/examples
   artifacthub.io/prerelease: "false"

@@ -41,6 +41,9 @@ jobs:
       uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
       with:
         repository: kaito-project/kaito.sh
+        # Name the branch: resolving the default branch needs api.github.com,
+        # which the egress policy blocks.
+        ref: main
         path: .site-tooling
         persist-credentials: false
 

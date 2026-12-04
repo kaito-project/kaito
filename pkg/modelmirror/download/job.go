@@ -53,7 +53,7 @@ func BuildDownloadJob(cr *kaitov1alpha1.ModelMirror, resources mmconsts.Download
 export HF_HUB_DOWNLOAD_TIMEOUT=300
 
 %s
-pip install -q "huggingface-hub==%s" "certifi==%s"
+pip install -q "huggingface-hub==%s" "certifi==%s" "filelock==%s"
 
 # The native Xet client needs a complete, current CA bundle for the CAS endpoint.
 # Resolve it separately from export so set -e catches a failed certifi lookup.
@@ -71,6 +71,7 @@ find "/models/${MODEL_ID}/" -mindepth 1 -type d -exec rm -rf {} + 2>/dev/null ||
 		kaitoconsts.PipBootstrapCommand,
 		mmconsts.HuggingFaceHubVersion,
 		mmconsts.CertifiVersion,
+		mmconsts.FileLockVersion,
 		excludeFlags,
 	)
 

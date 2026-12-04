@@ -10,6 +10,6 @@ dependencies:
   version: 0.4.3
 - name: productionstack
   repository: oci://mcr.microsoft.com/aks/kaito/helm
-  version: 0.5.2
-digest: sha256:e30354565d1c63cd17fd45e944eafbfb84552a3aa8dade2ad701c88e7537fd38
-generated: "2026-12-02T23:20:56.613522991Z"
+  version: 0.5.3
+digest: sha256:b4173855294f0b98594054b2f928ded735d11ddafde19cf52673748e22a36c1c
+generated: "2026-12-04T22:16:10.570512373Z"

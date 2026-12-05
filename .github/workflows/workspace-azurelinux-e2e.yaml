@@ -39,6 +39,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: write
     uses: ./.github/workflows/e2e-workflow.yaml
     with:
       git_sha: ${{ inputs.git_sha != '' && inputs.git_sha || github.sha }}

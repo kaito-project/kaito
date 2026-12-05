@@ -89,7 +89,7 @@ karpenterProviders:
 nvidiaDevicePlugin:
   enabled: true
   daemonsetName: "nvidia-device-plugin-daemonset"
-  image: "mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin:v0.20.1-5"
+  image: "mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin:v0.20.2-3" # image-bump: mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin
   imagePullPolicy: "IfNotPresent"
 
 # Spot instance support for Azure GPU node pools.
@@ -125,7 +125,7 @@ flux2:
   helmController:
     create: true
     image: mcr.microsoft.com/oss/v2/fluxcd/helm-controller
-    tag: v1.6.5-8
+    tag: v1.6.5-13 # image-bump: mcr.microsoft.com/oss/v2/fluxcd/helm-controller
     container:
       # helm-controller >= v1.5 defaults to Helm v4 behaviors (server-side apply and
       # kstatus health checks), which keep KAITO-managed InferencePool HelmReleases
@@ -135,7 +135,7 @@ flux2:
   sourceController:
     create: true
     image: mcr.microsoft.com/oss/v2/fluxcd/source-controller
-    tag: v1.9.6-7
+    tag: v1.9.6-13 # image-bump: mcr.microsoft.com/oss/v2/fluxcd/source-controller
   imageAutomationController:
     create: false
   imageReflectionController:
@@ -149,7 +149,7 @@ flux2:
 gpu-feature-discovery:
   image:
     repository: mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin
-    tag: v0.20.1-5
+    tag: v0.20.2-3 # image-bump: mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin
   affinity:
     nodeAffinity: {}
   nfd:
@@ -158,7 +158,7 @@ gpu-feature-discovery:
     enabled: true
     image:
       repository: mcr.microsoft.com/oss/v2/kubernetes-sigs/node-feature-discovery
-      tag: v0.19.0-14
+      tag: v0.19.0-19 # image-bump: mcr.microsoft.com/oss/v2/kubernetes-sigs/node-feature-discovery
     master:
       tolerations:
       - key: CriticalAddonsOnly

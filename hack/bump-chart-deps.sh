@@ -15,7 +15,9 @@
 # limitations under the License.
 
 # Bump a Helm chart's subchart dependencies to their latest stable versions,
-# then refresh Chart.lock and the vendored tarballs under charts/.
+# then refresh Chart.lock and the vendored tarballs under charts/. Images pinned
+# in values.yaml that no longer match a bumped subchart are repinned by
+# chart-images.sh.
 #
 # Usage: ./bump-chart-deps.sh <chart-dir> [dependency-name...]
 #
@@ -24,7 +26,7 @@
 # ignored. When running in GitHub Actions, "old_version" and "new_version"
 # are written to $GITHUB_OUTPUT if exactly one dependency was bumped.
 #
-# Requires: helm (v3.8+), yq (v4).
+# Requires: helm (v3.8+), yq (v4), curl, jq.
 
 set -euo pipefail
 
@@ -110,6 +112,7 @@ if [[ "${bumped}" -eq 0 ]]; then
 fi
 
 helm dependency update "${chart_dir}"
+"$(dirname "$0")/chart-images.sh" bump --drift-only "${chart_dir}"
 
 if [[ -n "${GITHUB_OUTPUT:-}" && "${bumped}" -eq 1 ]]; then
   {

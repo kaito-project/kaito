@@ -11,7 +11,7 @@ init or a model that silently gets the wrong parser.
 
 ## 1. Bump the pinned dependencies
 
-- [`presets/workspace/dependencies/requirements.txt`](../../presets/workspace/dependencies/requirements.txt) — change `vllm==<old>` to `vllm==<new>`. This is the source of truth; the Dockerfile greps `VLLM_VERSION` from it and installs the matching CUDA wheel from `https://wheels.vllm.ai/${VLLM_VERSION}/cu129`.
+- [`presets/workspace/dependencies/requirements.txt`](../../presets/workspace/dependencies/requirements.txt) — change `vllm==<old>` to `vllm==<new>`. This is the source of truth; the GPU Dockerfile installs the CUDA 13.0 stack from PyPI and the PyTorch cu130 index, plus the hash-pinned local compatibility wheels described below.
 - Re-pin the dependent stack in the same file when the new vLLM requires it: `torch`, `transformers`, `lmcache`, etc.
 - For the CPU image, move `FROM vllm/vllm-openai-cpu:v<new>-x86_64` in [`docker/presets/models/cpu/Dockerfile`](../../docker/presets/models/cpu/Dockerfile) to the same version.
 
@@ -132,3 +132,79 @@ reaches `Ready` and answers a chat completion.
 | Runtime wrapper / defaults | [`presets/workspace/inference/vllm/inference_api.py`](../../presets/workspace/inference/vllm/inference_api.py) |
 | Image build details | [`docs/preset-image-building-process.md`](../../docs/preset-image-building-process.md) |
 | Model onboarding | [`pkg/catalog/model_catalog.md`](model_catalog.md) |
+
+## GPU vLLM 0.34.0 / CUDA 13.0
+
+The GPU image uses Python 3.12 on Debian bookworm (Linux amd64), vLLM 0.34.0,
+PyTorch 2.14.0 (cu130), and LMCache 0.5.9. **NVIDIA driver 580 or newer is
+required on every GPU node.** Check node drivers before rolling out this image;
+the operator does not upgrade drivers. CUDA 13 no longer supports Volta (SM70).
+The independently versioned CPU image remains on vLLM 0.32.0.
+The GPU base-image catalog version is 0.8.0. Build that tag locally, without
+publishing it, using:
+
+```sh
+make docker-build-kaito-base REGISTRY=andyzhangx KAITO_BASE_IMG_TAG=0.8.0 OUTPUT_TYPE=type=docker
+```
+
+The runtime DeepGEMM toolkit provisioner now installs CUDA 13.0 into
+`/opt/kaito/cuda/130`. The old `/opt/kaito/cuda/129` cache is not reused or removed.
+A user-specified CUDA home must also contain a CUDA 13.0 toolkit.
+
+### Compatibility wheels
+
+`docker/presets/models/tfs/prepare_cuda13_wheels.py` downloads immutable,
+SHA256-verified upstream wheels and creates three locally versioned wheels:
+
+- `lmcache==0.5.9+kaito.1`: replaces the stale OTel API/Prometheus version caps
+  with the tested exact 1.45.1 / 0.66b1 family required by vLLM 0.34.0. The
+  upstream 0.5.9 wheel already targets torch 2.14.0 / CUDA 13.0; its native
+  payload is preserved byte-for-byte. Upstream build definition:
+  <https://github.com/LMCache/LMCache/blob/1f3b3a4732d912fb91d93828f83f2e374a234671/pyproject.toml>.
+- `nixl==1.5.2+kaito.1`: removes only the dispatcher's unconditional CUDA-12
+  dependency. The matching `nixl-cu13==1.5.2` dependency remains and is resolved
+  normally. No CUDA-12 NIXL or runtime wheel is installed.
+
+- `decord==0.6.0+kaito.1`: corrects its internal WHEEL tag from CPython 3.6
+  to the published filename's `py3-none-manylinux2010_x86_64`. Its library is
+  loaded via ctypes, not a CPython extension. Without this correction, pip 26's
+  platform validation rejects the otherwise importable wheel on Python 3.12.
+  Native and Python payloads are unchanged; the image check imports decord.
+
+All patches fail on unexpected upstream hashes/metadata and regenerate wheel
+RECORD hashes. They do not use resolver overrides or `--no-deps`. Installed
+metadata identifies the local versions and `pip check` is mandatory. Remove
+these patches when upstream publishes equivalent compatible metadata.
+
+The Docker build runs `check_cuda13_stack.py`: verifies package versions/CUDA
+major, bitsandbytes' CUDA-13 library, and LMCache's actual OTel logging,
+Prometheus counter/histogram/gauge, external/native metric-reader hook, and
+tracing adapters. This is a no-GPU compatibility check, **not** an inference or
+KV-transfer test. Run GPU CI for LMCacheMPConnector/server, NIXL prefill/decode,
+DeepGEMM JIT, quantized inference, and multi-node operation before release.
+
+NVIDIA's CUTLASS DSL package intentionally declares both cu12 and cu13 compiler
+payloads (cu13 is an extra); those are not CUDA runtime/NIXL libraries. Do not
+strip declared compiler dependencies with `--no-deps`. The transitive
+`pynvvideocodec` wheel also bundles a CUDA 12.3 runtime and a renamed driver
+library; these were not loaded by the no-GPU native-import checks. Do not infer
+that every file in the image belongs to CUDA 13 from the selected stack versions.
+
+The architecture allowlist is regenerated from the installed vLLM 0.34.0
+registry (426 entries); all existing reasoning/tool parser mapping values remain
+registered. These checks do not replace GPU model validation. Before release,
+build the actual `python:3.12-slim-bookworm` image and run the GPU checks above:
+the development-host package installation and no-GPU checks are not proof of a
+successful Docker build or inference run.
+
+Reproduce wheel tests and the complete resolver check from the repository root:
+
+```bash
+python docker/presets/models/tfs/prepare_cuda13_wheels.py /tmp/kaito-cu130-wheels
+python -m unittest discover -s docker/presets/models/tfs -p 'test_prepare_cuda13_wheels.py'
+uv pip compile presets/workspace/dependencies/requirements.txt \
+  --python-version 3.12 --python-platform x86_64-manylinux_2_36 \
+  --torch-backend cu130 --index-strategy unsafe-best-match \
+  --extra-index-url https://download.pytorch.org/whl/cu130 \
+  --find-links /tmp/kaito-cu130-wheels -o /tmp/kaito-cu130-resolved.txt
+```

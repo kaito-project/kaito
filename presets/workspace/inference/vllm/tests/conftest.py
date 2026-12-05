@@ -53,6 +53,8 @@ except (ImportError, Exception):
             "entrypoints.launchers.api_server",
             "entrypoints.launchers.api_server.entry",
             "entrypoints.launchers.cli_args",
+            "entrypoints.common",
+            "entrypoints.common.cli_args",
             "entrypoints.openai",
             "entrypoints.openai.models",
             "entrypoints.openai.models.protocol",
@@ -67,6 +69,10 @@ except (ImportError, Exception):
             "lora.peft_helper",
         ],
     )
+
+    # Explicit attributes survive repeated monkeypatch.setattr/undo cycles;
+    # dynamically generated MagicMock children are deleted on the first undo.
+    sys.modules["vllm"].entrypoints.common.cli_args.make_arg_parser = MagicMock()
 
     # Mock other heavy deps that inference_api imports at module level.
     for mod in ("torch", "uvloop", "psutil"):

@@ -9,7 +9,6 @@ data:
 
     vllm:
       cpu-offload-gb: 0
-      swap-space: 4
       max-model-len: 4096
       # ref: https://docs.vllm.ai/en/latest/features/tool_calling.html#quickstart
       tool-call-parser: phi4_mini_json

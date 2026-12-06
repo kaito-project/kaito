@@ -17,10 +17,27 @@ This exercises LMCache's actual OTel adapters (including their private reader
 hook), not mock equivalents. GPU inference/KV transfers still need GPU CI.
 """
 
+import inspect
 import logging
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
+
+
+def check_runai_streamer():
+    """Fail the image build if vLLM would fall back to cloning every tensor."""
+    for package in ("runai-model-streamer", "runai-model-streamer-azure"):
+        installed = version(package)
+        if installed != "0.17.1":
+            raise AssertionError(f"Expected {package}==0.17.1, found {installed}")
+
+    streamer = import_module(
+        "runai_model_streamer.safetensors_streamer.safetensors_streamer"
+    ).SafetensorsStreamer
+    if "owned" not in inspect.signature(streamer.stream_files).parameters:
+        raise AssertionError(
+            "RunAI stream_files must support owned tensors for vLLM's no-clone path"
+        )
 
 
 def main():
@@ -31,6 +48,7 @@ def main():
     assert version("decord") == "0.6.0+kaito.1"
 
     assert version("vllm") == "0.34.0"
+    check_runai_streamer()
     assert torch.__version__.split("+")[0] == "2.14.0"
     assert torch.version.cuda == "13.0"
     assert version("lmcache") == "0.5.9+kaito.1"
@@ -131,7 +149,7 @@ def main():
         entry.name == "lmcache" for entry in distribution("lmcache").entry_points
     )
     print(
-        "CUDA 13 package metadata, torch ABI version, bitsandbytes payload, and LMCache OTel checks passed"
+        "CUDA 13 package metadata, RunAI owned tensors, torch ABI version, bitsandbytes payload, and LMCache OTel checks passed"
     )
 
 

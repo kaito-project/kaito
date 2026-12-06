@@ -44,9 +44,10 @@ trl==1.16.0
 nvidia-ml-py3
 certifi>=2026.10.19
 
-# RunAI Model Streamer for model streaming from cloud blob storage (az://, s3://, gs://)
-runai-model-streamer==0.16.0
-runai-model-streamer-azure==0.16.0
+# RunAI 0.17.1 provides owned tensors required by vLLM's no-clone loading path.
+# Keep the Azure plugin aligned with the streamer for cloud model streaming.
+runai-model-streamer==0.17.1
+runai-model-streamer-azure==0.17.1
 
 # Required by specific vLLM models
 decord==0.6.0+kaito.1

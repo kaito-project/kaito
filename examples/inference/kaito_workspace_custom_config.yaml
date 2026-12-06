@@ -10,12 +10,9 @@ data:
     vllm:
       cpu-offload-gb: 0
       gpu-memory-utilization: 0.95
-      swap-space: 4
       max-model-len: 131072
       tensor-parallel-size: 2
 
-      max-seq-len-to-capture: 8192
-      num-scheduler-steps: 1
       enable-chunked-prefill: true
       # see https://docs.vllm.ai/en/latest/serving/engine_args.html for more options.
 ---

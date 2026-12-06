@@ -13,9 +13,11 @@
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 parent_dir = str(Path(__file__).resolve().parent.parent)
 sys.path.insert(0, parent_dir)
@@ -29,6 +31,7 @@ from lmcache_server import (  # noqa: E402
     validate_gpu_visibility,
     write_server_generation,
 )
+from vllm_kv_transfer import set_kv_transfer_config_if_applicable  # noqa: E402
 
 
 def test_parser_accepts_controller_isolated_ipc_flag():
@@ -60,6 +63,7 @@ def test_server_command_uses_isolated_ipc_and_lazy_l1(caplog):
     ):
         command = build_server_command(args)
 
+    assert command[command.index("--transport") + 1] == "grpc"
     assert "--isolated-ipc" in command
     assert "--l1-use-lazy" in command
     assert command[command.index("--host") + 1] == "127.0.0.1"
@@ -69,6 +73,36 @@ def test_server_command_uses_isolated_ipc_and_lazy_l1(caplog):
         "Offload KV cache to LMCache MP server: 1.00 GB initial, 20.00 GB final "
         "(utilization=0.5, tp=2)"
     ]
+
+
+def test_managed_client_transport_and_endpoint_match_server():
+    client_args = argparse.Namespace(
+        device="cuda",
+        kv_transfer_config=None,
+        kaito_kv_cache_cpu_memory_utilization=0.5,
+    )
+    server_args = argparse.Namespace(
+        config_file="", cpu_memory_utilization=0.5, tensor_parallel_size=1
+    )
+    with (
+        patch.dict(
+            os.environ, {"KAITO_LMCACHE_DEPLOYMENT_MODE": "sidecar"}, clear=True
+        ),
+        patch(
+            "lmcache_server.psutil.virtual_memory",
+            return_value=argparse.Namespace(total=4 * 1024**3, used=2 * 1024**3),
+        ),
+    ):
+        set_kv_transfer_config_if_applicable(client_args)
+        command = build_server_command(server_args)
+
+    config = client_args.kv_transfer_config["kv_connector_extra_config"]
+    endpoint = urlsplit(config["lmcache.mp.host"])
+    assert endpoint.scheme == command[command.index("--transport") + 1] == "grpc"
+    assert endpoint.hostname == command[command.index("--host") + 1]
+    assert endpoint.port is None  # The adapter appends the separate port setting.
+    assert config["lmcache.mp.port"] == int(command[command.index("--port") + 1])
+    assert config["lmcache.mp.isolated_ipc"] and "--isolated-ipc" in command
 
 
 def test_generation_health_requires_matching_files_and_endpoints(tmp_path):

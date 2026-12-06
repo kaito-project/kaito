@@ -107,6 +107,8 @@ def build_server_command(args: argparse.Namespace) -> list[str]:
     return [
         "lmcache",
         "server",
+        "--transport",
+        "grpc",
         "--host",
         LMCACHE_BIND_HOST,
         "--port",

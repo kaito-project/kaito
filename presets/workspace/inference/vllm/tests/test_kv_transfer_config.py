@@ -99,11 +99,35 @@ class TestSetKvTransferConfig:
             "kv_connector_module_path": "lmcache.integration.vllm.lmcache_mp_connector",
             "kv_role": "kv_both",
             "kv_connector_extra_config": {
-                "lmcache.mp.host": "tcp://127.0.0.1",
+                "lmcache.mp.host": "grpc://127.0.0.1",
                 "lmcache.mp.port": 5555,
                 "lmcache.mp.isolated_ipc": True,
             },
         }
+
+    @pytest.mark.parametrize(
+        "endpoint", ["grpc://external-server", "tcp://legacy-server"]
+    )
+    def test_explicit_lmcache_endpoint_is_preserved(self, endpoint):
+        user_config = {
+            "kv_connector": "LMCacheMPConnector",
+            "kv_role": "kv_both",
+            "kv_connector_extra_config": {
+                "lmcache.mp.host": endpoint,
+                "lmcache.mp.port": 6000,
+            },
+        }
+        args = _make_args(
+            kv_transfer_config=user_config,
+            kaito_kv_cache_cpu_memory_utilization=0.5,
+        )
+        with patch.dict(
+            os.environ, {"KAITO_LMCACHE_DEPLOYMENT_MODE": "sidecar"}, clear=True
+        ):
+            set_kv_transfer_config_if_applicable(args)
+        assert args.kv_transfer_config is user_config
+        assert user_config["kv_connector_extra_config"]["lmcache.mp.host"] == endpoint
+        assert user_config["kv_connector_extra_config"]["lmcache.mp.port"] == 6000
 
     def test_nixl_not_overridden_by_offload(self):
         """When role is set AND offload enabled, NixlConnector should not be overwritten."""

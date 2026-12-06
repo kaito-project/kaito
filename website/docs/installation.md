@@ -41,20 +41,23 @@ Each nightly image is tagged with:
 - **`nightly-latest`** — always points to the most recent successful nightly build
 - **`<base_version>-<YYYYMMDD>`** — pinned to a specific build, e.g. `0.10.0-20260609`. The base version comes from the `main` branch's `Makefile` (`VERSION`) and the date is the UTC build date.
 
-To install the workspace controller using the latest nightly image:
+To install the workspace controller using the latest nightly image, use the chart from a checkout of `main`. A nightly controller deploys the base images that `main` publishes to GHCR, which are tagged with a hash of their build inputs:
 
 ```bash
 export CLUSTER_NAME=kaito
 
-helm repo add kaito https://kaito-project.github.io/kaito/charts/kaito
-helm repo update
-helm upgrade --install kaito-workspace kaito/workspace \
+git clone https://github.com/kaito-project/kaito.git
+cd kaito
+helm upgrade --install kaito-workspace ./charts/kaito/workspace \
   --namespace kaito-workspace \
   --create-namespace \
   --set clusterName="$CLUSTER_NAME" \
   --set image.repository=ghcr.io/kaito-project/kaito/workspace \
   --set image.tag=nightly-latest \
   --set image.pullPolicy=Always \
+  --set presetRegistryName=ghcr.io/kaito-project/kaito \
+  --set baseImageTag="$(hack/base-image-hash.sh base)" \
+  --set baseCPUImageTag="$(hack/base-image-hash.sh base-cpu)" \
   --wait \
   --take-ownership
 ```

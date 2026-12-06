@@ -60,7 +60,7 @@ import (
 )
 
 func getCPUVLLMImageName() string {
-	presetObj := catalog.MustGet("base-cpu")
+	presetObj := image.BaseImage("base-cpu")
 	return image.PresetImageName(presetObj.Registry, presetObj.Name, presetObj.Tag)
 }
 
@@ -87,7 +87,7 @@ var wsl2PinMemoryEnvVar = corev1.EnvVar{
 
 func TestGeneratePresetInference(t *testing.T) {
 	testutil.RegisterTestModel()
-	baseImage := catalog.MustGet("base")
+	baseImage := image.BaseImage("base")
 	baseImageName := fmt.Sprintf("test-registry/kaito-base:%s", baseImage.Tag)
 	testcases := map[string]struct {
 		workspace       *v1beta1.Workspace
@@ -1992,7 +1992,7 @@ func TestInjectLMCacheSidecar(t *testing.T) {
 	spec := &corev1.PodSpec{
 		Containers: []corev1.Container{{
 			Name:    "workspace",
-			Image:   GetBaseImageName(catalog.MustGet("base")),
+			Image:   GetBaseImageName(image.BaseImage("base")),
 			Command: []string{"/bin/sh", "-c", "python3 /workspace/vllm/inference_api.py --tensor-parallel-size=2"},
 			VolumeMounts: []corev1.VolumeMount{{
 				Name: "config-volume", MountPath: manifests.DefaultConfigMapMountPath,
@@ -2006,7 +2006,7 @@ func TestInjectLMCacheSidecar(t *testing.T) {
 	require.Len(t, spec.InitContainers, 1)
 	sidecar := spec.InitContainers[0]
 	assert.Equal(t, lmCacheSidecarName, sidecar.Name)
-	assert.Equal(t, GetBaseImageName(catalog.MustGet("base")), sidecar.Image)
+	assert.Equal(t, GetBaseImageName(image.BaseImage("base")), sidecar.Image)
 	require.NotNil(t, sidecar.RestartPolicy)
 	assert.Equal(t, corev1.ContainerRestartPolicyAlways, *sidecar.RestartPolicy)
 	assert.Empty(t, sidecar.Resources.Requests)
@@ -2573,21 +2573,21 @@ func TestPresetInferenceRuntimeImages(t *testing.T) {
 			ws := testutil.MockWorkspaceWithPresetVLLM.DeepCopy()
 			ws.Resource.InstanceType = tc.instanceType
 			ws.Annotations = map[string]string{v1beta1.AnnotationWorkspaceRuntime: tc.runtime}
-			image, err := GetDesiredInferenceImageName(context.Background(), ws)
+			gotImage, err := GetDesiredInferenceImageName(context.Background(), ws)
 			if tc.wantError {
 				require.ErrorContains(t, err, "CPU preset inference supports only vllm")
-				assert.Empty(t, image)
+				assert.Empty(t, gotImage)
 				ws.Status.TargetNodeCount = 1
 				_, err = GeneratePresetInference(context.Background(), ws, testutil.MockWorkspaceWithPresetHash, pkgmodel.KaitoModelRegister.MustGet("test-model"), nil, nil)
 				require.ErrorContains(t, err, "CPU preset inference supports only vllm")
 				return
 			}
 			require.NoError(t, err)
-			want := GetBaseImageName(catalog.MustGet("base"))
+			want := GetBaseImageName(image.BaseImage("base"))
 			if tc.wantCPU {
 				want = getCPUVLLMImageName()
 			}
-			assert.Equal(t, want, image)
+			assert.Equal(t, want, gotImage)
 		})
 	}
 }
@@ -2704,6 +2704,8 @@ func TestGeneratePresetInference_CapturedTarget(t *testing.T) {
 	testutil.RegisterTestModel()
 	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
 	t.Setenv("PRESET_REGISTRY_NAME", "test-registry")
+	t.Setenv(image.BaseImageTagEnv, "0.0.1")
+	t.Setenv(image.BaseCPUImageTagEnv, "0.0.1")
 	oldNAP := featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning]
 	t.Cleanup(func() {
 		featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] = oldNAP
@@ -2752,13 +2754,13 @@ func TestGeneratePresetInference_CapturedTarget(t *testing.T) {
 			spec := &corev1.PodSpec{}
 			require.NoError(t, GenerateInferencePodSpec(config, 1, "", "", "", &lmCacheResolvedConfig{})(gctx, spec))
 			require.Equal(t, readsAtCapture, reads, "pod generation must reuse the captured target")
-			wantImage := GetBaseImageName(catalog.MustGet("base"))
+			wantImage := GetBaseImageName(image.BaseImage("base"))
 			wantTolerations := []corev1.Toleration{
 				{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpExists, Key: "nvidia.com/gpu"},
 				{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpEqual, Key: "sku", Value: "gpu"},
 			}
 			if cpu {
-				wantImage = GetBaseImageName(catalog.MustGet("base-cpu"))
+				wantImage = GetBaseImageName(image.BaseImage("base-cpu"))
 				wantTolerations = []corev1.Toleration{
 					{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpEqual, Key: "sku", Value: "cpu"},
 				}
@@ -2784,9 +2786,9 @@ func TestGeneratePresetInference_CapturedTarget(t *testing.T) {
 			result, err := GeneratePresetInference(context.Background(), ws, "0", gctx.Model, c, nil)
 			require.NoError(t, err)
 			require.Equal(t, readsAtCapture, reads-readsBeforeGeneration, "image and tag selection must not add node lookups")
-			expectedBaseImage := catalog.MustGet("base")
+			expectedBaseImage := image.BaseImage("base")
 			if cpu {
-				expectedBaseImage = catalog.MustGet("base-cpu")
+				expectedBaseImage = image.BaseImage("base-cpu")
 			}
 			require.Equal(t, expectedBaseImage, result.BaseImage)
 			tag, err := GetBaseImageTag(result.BaseImage)

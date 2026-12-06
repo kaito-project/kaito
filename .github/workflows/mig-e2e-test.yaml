@@ -105,18 +105,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
 
-      - name: Set BUILD_KAITO_BASE_IMAGE
-        run: |
-          # e2e-base-setup rewrites the base entry to the test ACR + $VERSION tag; it must
-          # also build+push that image when the current base tag isn't already published.
-          BUILD_KAITO_BASE_IMAGE=$(python3 .github/determine_missing_base_images.py | jq -r '.[] | select(.name == "base") | length > 0')
-          echo "BUILD_KAITO_BASE_IMAGE=${BUILD_KAITO_BASE_IMAGE}" >> $GITHUB_ENV
-
       - name: Run e2e-base-setup composite action
         uses: ./.github/actions/e2e-base-setup
         with:
           git_sha: ${{ github.event.pull_request.head.sha || github.sha }}
-          build_kaito_base_image: ${{ env.BUILD_KAITO_BASE_IMAGE }}
           skip_helm_install: true
           region: ${{ env.REGION }}
           node_vm_size: Standard_D4d_v4

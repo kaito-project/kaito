@@ -39,7 +39,6 @@ jobs:
     permissions:
       contents: read
       id-token: write # This is required for requesting the JWT
-      packages: write # Save base image builds to GHCR for later runs
 
     env:
       TEST_SUITE: ${{ inputs.node_provisioner }}
@@ -74,13 +73,6 @@ jobs:
             sudo mv /tmp/crane /usr/local/bin/crane
           fi
 
-      - name: Set BUILD_KAITO_BASE_IMAGE
-        if: ${{ inputs.isRelease }}
-        run: |
-          # Release runs keep resolving the base image by its tag in MCR.
-          BUILD_KAITO_BASE_IMAGE=$(python3 .github/determine_missing_base_images.py | jq -r '.[] | select(.name == "base") | length > 0')
-          echo "BUILD_KAITO_BASE_IMAGE=${BUILD_KAITO_BASE_IMAGE}" >> $GITHUB_ENV
-
       - name: Run e2e-base-setup composite action
         id: base-setup
         uses: ./.github/actions/e2e-base-setup
@@ -92,9 +84,6 @@ jobs:
           region: ${{ inputs.region }}
           k8s_version: ${{ inputs.k8s_version }}
           registry: ${{ inputs.registry }}
-          build_kaito_base_image: ${{ env.BUILD_KAITO_BASE_IMAGE }}
-          # Sets BASE_IMAGE_DEPS_CHANGED when the dependency layers differ from main.
-          reuse_kaito_base_image: ${{ !inputs.isRelease }}
 
       - name: Set Registry
         if: ${{ inputs.isRelease }}

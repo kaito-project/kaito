@@ -17,27 +17,26 @@
 # Build the KAITO base images once per set of build inputs and reuse them.
 #
 # Each image is identified by the content hash of its build inputs
-# (hack/base-image-hash.sh). GHCR holds the builds:
+# (hack/base-image-hash.sh). GHCR holds the builds from main, and only main
+# writes there:
 #
-#   <GHCR_REPO>/kaito-<name>:<full-hash>         built from main
+#   <GHCR_REPO>/kaito-<name>:<full-hash>         the image
 #   <GHCR_REPO>/kaito-<name>:deps-<deps-hash>    same image, by dependency hash
-#   <GHCR_REPO>/ci/kaito-<name>:pr-<full-hash>   built by a pull request
+#   <GHCR_REPO>/kaito-<name>:buildcache          build cache
 #
 # Usage: ./base_images.sh <command>
 #
 #   missing   print the images that main has not published for this commit.
 #   publish   build and push those images. Run on main only.
-#   e2e       put the images for this commit into the E2E registry, reusing a
-#             published build when there is one, and point
-#             pkg/catalog/base_images.yaml at them.
+#   e2e       put the images for this commit into the E2E registry: copy the
+#             build from main when there is one, otherwise build with main's
+#             cache. Export the registry and tags for the Helm install of the
+#             Workspace controller.
 #
 # Environment:
 #   GHCR_REPO   GHCR repository prefix, such as ghcr.io/kaito-project/kaito.
 #   REGISTRY    (e2e) registry the cluster pulls from.
 #   VERSION     (e2e) tag to give the images in that registry.
-#   GHCR_PUSH   (e2e) "true" when this run may push to GHCR.
-#   BASE_IMAGE_SAVE_LIST  (e2e) file that receives "<source> <destination>"
-#               lines for the builds to save once they are verified.
 
 set -o errexit
 set -o nounset
@@ -47,7 +46,6 @@ IMAGES="base base-cpu"
 BUILDER="${BUILDX_BUILDER_NAME:-img-builder}"
 
 main_repo() { echo "${GHCR_REPO}/kaito-$1"; }
-ci_repo() { echo "${GHCR_REPO}/ci/kaito-$1"; }
 
 # Succeed when the image reference exists. A registry error other than
 # "not found" also counts as missing, but is reported.
@@ -70,7 +68,6 @@ build_image() {
         --builder "${BUILDER}"
         --build-arg "VERSION=$(hack/base-image-hash.sh "${name}" full)"
         --cache-from "type=registry,ref=$(main_repo "${name}"):buildcache"
-        --cache-from "type=registry,ref=$(ci_repo "${name}"):buildcache"
         --output "type=image,push=true,compression=zstd"
     )
     for ref in "$@"; do
@@ -113,8 +110,7 @@ publish_images() {
 
 resolve_e2e_images() {
     : "${REGISTRY:?}" "${VERSION:?}"
-    local push="${GHCR_PUSH:-false}"
-    local name full_hash target source ref cache_to
+    local name full_hash target source
     local deps_changed=false base_built=false
 
     for name in ${IMAGES}; do
@@ -125,44 +121,27 @@ resolve_e2e_images() {
             deps_changed=true
         fi
 
-        source=""
-        for ref in "$(main_repo "${name}"):${full_hash}" "$(ci_repo "${name}"):pr-${full_hash}"; do
-            if image_exists "${ref}"; then
-                source="${ref}"
-                break
-            fi
-        done
-
-        if [[ -n "${source}" ]]; then
+        source="$(main_repo "${name}"):${full_hash}"
+        if image_exists "${source}"; then
             echo "Reusing ${source} for kaito-${name}"
             crane copy "${source}" "${target}"
         else
             echo "Building kaito-${name} (${full_hash})"
-            cache_to=""
-            if [[ "${push}" == "true" ]]; then
-                cache_to="$(ci_repo "${name}"):buildcache"
-                # Saved by the caller after the image passes its checks.
-                echo "${target} $(ci_repo "${name}"):pr-${full_hash}" >>"${BASE_IMAGE_SAVE_LIST:?}"
-            fi
-            build_image "${name}" "${cache_to}" "${target}"
+            build_image "${name}" "" "${target}"
             if [[ "${name}" == "base" ]]; then
                 base_built=true
             fi
         fi
-
-        # The Workspace controller embeds base_images.yaml via go:embed.
-        IMAGE_NAME="${name}" yq -i '
-            (.images[] | select(.name == strenv(IMAGE_NAME)) | .registry) = strenv(REGISTRY) |
-            (.images[] | select(.name == strenv(IMAGE_NAME)) | .tag) = strenv(VERSION)
-        ' pkg/catalog/base_images.yaml
     done
-
-    cat pkg/catalog/base_images.yaml
 
     if [[ -n "${GITHUB_ENV:-}" ]]; then
         {
             echo "BASE_IMAGE_DEPS_CHANGED=${deps_changed}"
             echo "BASE_IMAGE_BUILT=${base_built}"
+            # Read by the Makefile when it installs the Workspace chart.
+            echo "BASE_IMAGE_REGISTRY=${REGISTRY}"
+            echo "BASE_IMAGE_TAG=${VERSION}"
+            echo "BASE_CPU_IMAGE_TAG=${VERSION}"
         } >>"${GITHUB_ENV}"
     fi
 }

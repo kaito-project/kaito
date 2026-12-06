@@ -53,9 +53,9 @@ jobs:
       - name: Build base image with semantic version tag
         shell: bash
         run: |
-          # Build the base image directly with the actual version tag (e.g. 0.3.2)
-          # so the auto-upgrade label shows the real version instead of a random CI ID.
-          BASE_TAG=$(git show HEAD:pkg/catalog/base_images.yaml | yq '.images[] | select(.name == "base") | .tag')
+          # Build the base image with the release version as its tag, as a
+          # release does, so the auto-upgrade label shows a version instead of a random CI ID.
+          BASE_TAG=$(sed -n 's/^VERSION ?= v//p' Makefile)
           echo "Building base image: $REGISTRY/kaito-base:$BASE_TAG"
 
           docker buildx build \
@@ -65,7 +65,8 @@ jobs:
             --output "type=image,name=$REGISTRY/kaito-base:$BASE_TAG,push=true,compression=zstd" \
             -f ./docker/presets/models/tfs/Dockerfile .
 
-          # Ensure base_images.yaml points to test ACR with the semantic tag
+          # Pin the base entry to the test ACR and that tag. Later steps read the
+          # expected tag (NEW_TAG) back from this pin.
           yq -i "(.images[] | select(.name == \"base\") | .tag) = \"$BASE_TAG\"" pkg/catalog/base_images.yaml
           yq -i "(.images[] | select(.name == \"base\") | .registry) = \"$REGISTRY\"" pkg/catalog/base_images.yaml
           echo "Base model config: registry=$REGISTRY, tag=$BASE_TAG"
@@ -202,8 +203,8 @@ jobs:
           echo "Waiting for auto-upgrade to apply the upgrade label..."
           WS_NAME=$(kubectl get workspace -l inferenceset.kaito.sh/created-by=auto-upgrade-test -o jsonpath='{.items[0].metadata.name}')
 
-          # The expected new base tag is what e2e-base-setup embedded in the controller
-          # (e2e-base-setup overrides base_images.yaml to use test ACR + $VERSION tag)
+          # The expected new base tag is the one that the build step pinned in
+          # base_images.yaml before the controller was built.
           NEW_TAG=$(yq '.images[] | select(.name == "base") | .tag' pkg/catalog/base_images.yaml)
           echo "Expected new base tag: $NEW_TAG"
 
@@ -373,9 +374,9 @@ jobs:
       - name: Build base image with semantic version tag
         shell: bash
         run: |
-          # Build the base image directly with the actual version tag (e.g. 0.3.2)
-          # so the auto-upgrade label shows the real version instead of a random CI ID.
-          BASE_TAG=$(git show HEAD:pkg/catalog/base_images.yaml | yq '.images[] | select(.name == "base") | .tag')
+          # Build the base image with the release version as its tag, as a
+          # release does, so the auto-upgrade label shows a version instead of a random CI ID.
+          BASE_TAG=$(sed -n 's/^VERSION ?= v//p' Makefile)
           echo "Building base image: $REGISTRY/kaito-base:$BASE_TAG"
 
           docker buildx build \
@@ -385,7 +386,8 @@ jobs:
             --output "type=image,name=$REGISTRY/kaito-base:$BASE_TAG,push=true,compression=zstd" \
             -f ./docker/presets/models/tfs/Dockerfile .
 
-          # Ensure base_images.yaml points to test ACR with the semantic tag
+          # Pin the base entry to the test ACR and that tag. Later steps read the
+          # expected tag (NEW_TAG) back from this pin.
           yq -i "(.images[] | select(.name == \"base\") | .tag) = \"$BASE_TAG\"" pkg/catalog/base_images.yaml
           yq -i "(.images[] | select(.name == \"base\") | .registry) = \"$REGISTRY\"" pkg/catalog/base_images.yaml
           echo "Base model config: registry=$REGISTRY, tag=$BASE_TAG"

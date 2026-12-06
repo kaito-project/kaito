@@ -12,3 +12,22 @@
 // limitations under the License.
 
 package catalog
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
+)
+
+// A tag pinned in base_images.yaml would override the tag that the deployment configures.
+func TestBaseImagesAreNotPinned(t *testing.T) {
+	catalog := BaseImageCatalog{}
+	require.NoError(t, yaml.Unmarshal(baseImagesYAML, &catalog))
+	require.NotEmpty(t, catalog.Images)
+	for _, image := range catalog.Images {
+		assert.Empty(t, image.Tag, image.Name)
+		assert.Empty(t, image.Registry, image.Name)
+	}
+}

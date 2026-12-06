@@ -2,41 +2,36 @@
 
 This is the maintainer runbook for bumping the vLLM engine version baked into the
 KAITO preset base image. A vLLM bump touches more than one file: the pinned
-dependency, the base image tag, the supported-architecture allowlist, the
+dependency, the generated base image metadata, the supported-architecture allowlist, the
 parser mappings, and several engine-argument overrides. Work through every step
 below — skipping one usually surfaces later as a pod that crash-loops at engine
 init or a model that silently gets the wrong parser.
 
 ---
 
-## 1. Bump the pinned dependency
+## 1. Bump the pinned dependencies
 
 - [`presets/workspace/dependencies/requirements.txt`](../../presets/workspace/dependencies/requirements.txt) — change `vllm==<old>` to `vllm==<new>`. This is the source of truth; the Dockerfile greps `VLLM_VERSION` from it and installs the matching CUDA wheel from `https://wheels.vllm.ai/${VLLM_VERSION}/cu129`.
 - Re-pin the dependent stack in the same file when the new vLLM requires it: `torch`, `transformers`, `lmcache`, etc.
+- For the CPU image, move `FROM vllm/vllm-openai-cpu:v<new>-x86_64` in [`docker/presets/models/cpu/Dockerfile`](../../docker/presets/models/cpu/Dockerfile) to the same version.
 
-## 2. Rebuild the base image and bump its tag
+## 2. Regenerate the base image metadata
 
-The base image content changes with vLLM, so publish it under a **new tag** (the
-node `imagePullPolicy` is `IfNotPresent`, so reusing a tag won't re-pull). See
-[`docs/preset-image-building-process.md`](../../docs/preset-image-building-process.md) for
-the build itself; the Dockerfile is [`docker/presets/models/tfs/Dockerfile`](../../docker/presets/models/tfs/Dockerfile).
+There is no image tag to bump. The base image is identified by a content hash of
+its build inputs between releases and by the KAITO version at a release; see
+[`docs/preset-image-building-process.md`](../../docs/preset-image-building-process.md).
 
-Then bump the tag and the recorded engine version in **both** of these files
-(they are hand-maintained mirrors and are diffed by `make compare-base-image-configs`):
-
-- [`pkg/catalog/base_images.yaml`](base_images.yaml) — the `base` entry:
-  - `tag:` → the new base image tag,
-  - `runtimeVersion.vllm:` → the new vLLM version,
-  - `runtimeVersion.transformers:` → the transformers version if it changed,
-  - add a line to the `# Tag history` comment block.
-- [`charts/kaito/workspace/templates/base-images-configmap.yaml`](../../charts/kaito/workspace/templates/base-images-configmap.yaml) — mirror the `tag:` and `runtimeVersion` changes.
+Regenerate the recorded engine versions, which are derived from the pins:
 
 ```bash
-make compare-base-image-configs   # must pass (compares the two files, ignoring comments)
+make generate-base-image-metadata   # writes the two files below
+make verify-base-image-metadata     # must pass (checks that they are up to date)
 ```
 
-The controller embeds `base_images.yaml` via `go:embed`, so the controller
-must be rebuilt for the new tag/version to take effect.
+- [`pkg/catalog/base_images.yaml`](base_images.yaml)
+- [`charts/kaito/workspace/templates/base-images-configmap.yaml`](../../charts/kaito/workspace/templates/base-images-configmap.yaml)
+
+Describe the runtime change in the pull request so it reaches the release notes.
 
 ## 3. Regenerate the supported-architecture allowlist
 
@@ -46,12 +41,12 @@ is the set of architectures KAITO will register (embedded via `go:embed` in
 regenerate it against the **new** base image:
 
 ```bash
-./hack/generate_vllm_arch_list.sh
+BASE_IMAGE=<image built from this change> ./hack/generate_vllm_arch_list.sh
 ```
 
-The script runs `list_supported_llm_archs.py` inside the kaito-base image whose
-tag it reads from `base_images.yaml` — so run it **after** step 2 (the tag
-bump), and after the new base image is published/pullable. Commit the diff.
+The script runs `list_supported_llm_archs.py` inside that kaito-base image.
+Without `BASE_IMAGE` it uses the image that `main` publishes for the current
+build inputs, which does not exist before the change merges. Commit the diff.
 
 > Architectures dropped by the new vLLM (moved to `_PREVIOUSLY_SUPPORTED_MODELS`)
 > will disappear from the list. If any onboarded catalog model uses such an
@@ -114,7 +109,7 @@ just the import:
 
 ```bash
 make fmt vet lint unit-test          # Go: includes generator + model tests
-make compare-base-image-configs      # base_images.yaml vs configmap
+make verify-base-image-metadata      # generated base image metadata is up to date
 ruff check --output-format=github .  # Python
 ruff format --check .
 make inference-api-e2e               # Python inference wrapper tests
@@ -131,8 +126,8 @@ reaches `Ready` and answers a chat completion.
 | --- | --- |
 | Pinned vLLM version + deps | [`presets/workspace/dependencies/requirements.txt`](../../presets/workspace/dependencies/requirements.txt) |
 | Base image build | [`docker/presets/models/tfs/Dockerfile`](../../docker/presets/models/tfs/Dockerfile) |
-| Base image tag + `runtimeVersion` | [`pkg/catalog/base_images.yaml`](base_images.yaml) |
-| Base image tag mirror | [`charts/kaito/workspace/templates/base-images-configmap.yaml`](../../charts/kaito/workspace/templates/base-images-configmap.yaml) |
+| Generated `runtimeVersion` | [`pkg/catalog/base_images.yaml`](base_images.yaml) |
+| Generated `runtimeVersion` for cluster users | [`charts/kaito/workspace/templates/base-images-configmap.yaml`](../../charts/kaito/workspace/templates/base-images-configmap.yaml) |
 | Supported-arch allowlist | [`pkg/catalog/vllm_model_arch_list.txt`](vllm_model_arch_list.txt) |
 | Arch-list generator | [`hack/generate_vllm_arch_list.sh`](../../hack/generate_vllm_arch_list.sh) |
 | Parser maps + engine-arg overrides | [`pkg/catalog/hfgen/generator.go`](hfgen/generator.go) |

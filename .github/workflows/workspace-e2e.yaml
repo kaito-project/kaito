@@ -40,7 +40,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      packages: write
       statuses: write
     uses: ./.github/workflows/e2e-workflow.yaml
     with:

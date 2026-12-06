@@ -343,7 +343,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$BUILD_BASE_INPUT" = "auto" ]; then
-            BUILD=$(python3 .github/determine_missing_base_images.py | jq -r '[.[] | select(.name == "base")] | length > 0')
+            # Build when main has not published kaito-base for this commit.
+            if docker buildx imagetools inspect "ghcr.io/kaito-project/kaito/kaito-base:$(hack/base-image-hash.sh base)" > /dev/null 2>&1; then
+              BUILD=false
+            else
+              BUILD=true
+            fi
           else
             BUILD="$BUILD_BASE_INPUT"
           fi
@@ -364,8 +369,9 @@ jobs:
         if: ${{ env.BUILD_KAITO_BASE_IMAGE == 'true' }}
         run: |
           set -euo pipefail
-          # The base tag is go:embed'ed into the controller binary, so this must
-          # happen before the controller image is built.
+          # A pinned entry of base_images.yaml overrides the chart values. The file
+          # is go:embed'ed into the controller binary, so this must happen before
+          # the controller image is built.
           yq -i '(.images[] | select(.name == "base") | .registry) = strenv(REGISTRY)' pkg/catalog/base_images.yaml
           yq -i '(.images[] | select(.name == "base") | .tag) = strenv(VERSION)' pkg/catalog/base_images.yaml
           cat pkg/catalog/base_images.yaml

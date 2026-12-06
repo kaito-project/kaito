@@ -106,6 +106,10 @@ webhook:
 logging:
   level: "error"
 presetRegistryName: mcr.microsoft.com/aks/kaito
+# Tags of the kaito-base and kaito-base-cpu images in presetRegistryName.
+# Each defaults to the chart appVersion, which is the tag a release publishes.
+baseImageTag: ""
+baseCPUImageTag: ""
 resources:
   limits:
     cpu: 500m

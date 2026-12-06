@@ -33,7 +33,6 @@ import (
 	"github.com/kaito-project/kaito/internal/k8s/resources"
 	"github.com/kaito-project/kaito/internal/manifests"
 	"github.com/kaito-project/kaito/internal/manifests/builder"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 	"github.com/kaito-project/kaito/pkg/sku"
 )
@@ -72,7 +71,7 @@ func defaultTolerations(driver iaccel.Driver) []corev1.Toleration {
 }
 
 func GetTuningImageInfo() string {
-	presetObj := catalog.MustGet("base")
+	presetObj := image.BaseImage("base")
 	return image.PresetImageName(presetObj.Registry, presetObj.Name, presetObj.Tag)
 }
 

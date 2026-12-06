@@ -14,6 +14,13 @@ GIT_VERSION := $(shell git describe --tags --always --dirty)
 LDFLAGS := -X '$(INJECTION_ROOT).Version=$(GIT_VERSION)' \
 		   -X '$(INJECTION_ROOT).BuildDate=$(BUILD_DATE)'
 
+# Base images that a development install of the Workspace chart points the
+# controller at: the images that main publishes to GHCR for the current build
+# inputs. The chart itself defaults to the release images.
+BASE_IMAGE_REGISTRY ?= ghcr.io/kaito-project/kaito
+BASE_IMAGE_TAG ?= $(shell hack/base-image-hash.sh base)
+BASE_CPU_IMAGE_TAG ?= $(shell hack/base-image-hash.sh base-cpu)
+
 ROOT_DIR := $(shell dirname $(realpath $(firstword $(MAKEFILE_LIST))))
 BIN_DIR := $(abspath $(ROOT_DIR)/bin)
 
@@ -128,9 +135,13 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole, and Cus
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./..."
 
-.PHONY: compare-base-image-configs
-compare-base-image-configs: ## Compare base_images.yaml with ConfigMap template (ignoring comments).
-	@./hack/compare_base_image_configs.sh
+.PHONY: generate-base-image-metadata
+generate-base-image-metadata: ## Regenerate base_images.yaml and its Helm ConfigMap from the pinned runtime versions.
+	@./hack/generate_base_image_metadata.sh
+
+.PHONY: verify-base-image-metadata
+verify-base-image-metadata: ## Check that base_images.yaml and its Helm ConfigMap are up to date.
+	@./hack/generate_base_image_metadata.sh --check
 
 .PHONY: generate-vllm-arch-list
 generate-vllm-arch-list: ## Regenerate pkg/catalog/vllm_model_arch_list.txt.
@@ -308,6 +319,11 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 		docker buildx use $(BUILDX_BUILDER_NAME); \
 	fi
 
+.PHONY: base-image-tags
+base-image-tags: ## Fail when the base image tags of a development install are not set.
+	@test -n "$(BASE_IMAGE_TAG)" -a -n "$(BASE_CPU_IMAGE_TAG)" || \
+		{ echo "ERROR: BASE_IMAGE_TAG or BASE_CPU_IMAGE_TAG is empty: hack/base-image-hash.sh failed and neither was set" >&2; exit 1; }
+
 .PHONY: docker-build-workspace
 docker-build-workspace: ARCH = amd64,linux/arm64
 docker-build-workspace: docker-buildx ## Build Docker image for workspace.
@@ -458,12 +474,15 @@ prepare-kaito-addon-identity: ## Create Azure identity and federated credential 
 # --admin: the e2e clusters have Microsoft Entra ID enabled, whose user credentials
 # need kubelogin and a Kubernetes role; the local admin account needs neither.
 .PHONY: az-patch-install-helm
-az-patch-install-helm: ## Install KAITO workspace Helm chart and set Azure client env vars and settings in Helm values.
+az-patch-install-helm: base-image-tags ## Install KAITO workspace Helm chart and set Azure client env vars and settings in Helm values.
 	az aks get-credentials --name $(AZURE_CLUSTER_NAME) --resource-group $(AZURE_RESOURCE_GROUP) --admin
 
 	yq -i '(.image.repository)                                              = "$(REGISTRY)/workspace"'                    ./charts/kaito/workspace/values.yaml
 	yq -i '(.image.tag)                                                     = "$(IMG_TAG)"'                               ./charts/kaito/workspace/values.yaml
 	yq -i '(.clusterName)                                                   = "$(AZURE_CLUSTER_NAME)"'                    ./charts/kaito/workspace/values.yaml
+	yq -i '(.presetRegistryName)                                            = "$(BASE_IMAGE_REGISTRY)"'                   ./charts/kaito/workspace/values.yaml
+	yq -i '(.baseImageTag)                                                  = "$(BASE_IMAGE_TAG)"'                        ./charts/kaito/workspace/values.yaml
+	yq -i '(.baseCPUImageTag)                                               = "$(BASE_CPU_IMAGE_TAG)"'                    ./charts/kaito/workspace/values.yaml
 
 	helm install kaito-workspace ./charts/kaito/workspace --namespace $(KAITO_NAMESPACE) --create-namespace $(HELM_INSTALL_EXTRA_ARGS)
 
@@ -492,11 +511,14 @@ az-patch-install-ragengine-helm-e2e: ## Install KAITO RAG Engine Helm chart for 
 	helm install kaito-ragengine ./charts/kaito/ragengine --namespace $(KAITO_RAGENGINE_NAMESPACE) --create-namespace $(HELM_INSTALL_EXTRA_ARGS)
 
 .PHONY: aws-patch-install-helm
-aws-patch-install-helm: ## Install KAITO workspace Helm chart and set AWS env vars and settings in Helm values.
+aws-patch-install-helm: base-image-tags ## Install KAITO workspace Helm chart and set AWS env vars and settings in Helm values.
 	yq -i '(.image.repository)                                              = "$(REGISTRY)/workspace"'                    	./charts/kaito/workspace/values.yaml
 	yq -i '(.image.tag)                                                     = "$(IMG_TAG)"'                               	./charts/kaito/workspace/values.yaml
 	yq -i '(.clusterName)                                                   = "$(AWS_CLUSTER_NAME)"'                    		./charts/kaito/workspace/values.yaml
 	yq -i '(.cloudProviderName)                                             = "aws"'                                        ./charts/kaito/workspace/values.yaml
+	yq -i '(.presetRegistryName)                                            = "$(BASE_IMAGE_REGISTRY)"'                     ./charts/kaito/workspace/values.yaml
+	yq -i '(.baseImageTag)                                                  = "$(BASE_IMAGE_TAG)"'                          ./charts/kaito/workspace/values.yaml
+	yq -i '(.baseCPUImageTag)                                               = "$(BASE_CPU_IMAGE_TAG)"'                      ./charts/kaito/workspace/values.yaml
 
 	helm install kaito-workspace ./charts/kaito/workspace --namespace $(KAITO_NAMESPACE) --create-namespace $(HELM_INSTALL_EXTRA_ARGS)
 
@@ -573,8 +595,9 @@ build-workspace: manifests generate fmt vet ## Build manager binary.
 	go build -ldflags "$(LDFLAGS)" -o bin/workspace-manager cmd/workspace/*.go
 
 .PHONY: run-workspace
-run-workspace: manifests generate fmt vet ## Run a controller from your host.
-	go run -ldflags "$(LDFLAGS)" ./cmd/workspace/main.go
+run-workspace: manifests generate fmt vet base-image-tags ## Run a controller from your host.
+	PRESET_REGISTRY_NAME="$(BASE_IMAGE_REGISTRY)" BASE_IMAGE_TAG="$(BASE_IMAGE_TAG)" BASE_CPU_IMAGE_TAG="$(BASE_CPU_IMAGE_TAG)" \
+		go run -ldflags "$(LDFLAGS)" ./cmd/workspace/main.go
 
 .PHONY: localbin
 localbin: $(LOCALBIN) ## Create folder for installing local binaries.

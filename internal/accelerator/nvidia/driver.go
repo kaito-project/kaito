@@ -19,9 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/kaito-project/kaito/api/v1beta1"
+	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/pkg/accelerator"
 	pkgnvidia "github.com/kaito-project/kaito/pkg/accelerator/nvidia"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 )
 
@@ -85,7 +85,7 @@ func (Driver) SharedDeviceEnv() []corev1.EnvVar {
 }
 
 func (Driver) InferenceBaseImage(pkgmodel.RuntimeName) (pkgmodel.Metadata, error) {
-	return catalog.MustGet("base"), nil
+	return image.BaseImage("base"), nil
 }
 
 func (Driver) ExclusiveNodeLabels() map[string]string { return nil }

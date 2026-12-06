@@ -40,10 +40,10 @@ import (
 	"github.com/kaito-project/kaito/api/v1alpha1"
 	"github.com/kaito-project/kaito/api/v1beta1"
 	"github.com/kaito-project/kaito/internal/featuregates"
+	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/internal/inference"
 	"github.com/kaito-project/kaito/internal/k8s/k8sclient"
 	"github.com/kaito-project/kaito/internal/testutil"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	"github.com/kaito-project/kaito/pkg/consts"
 )
 
@@ -74,6 +74,8 @@ func requireBenchmarkStatus(t *testing.T, c client.Client, ws *v1beta1.Workspace
 func TestBenchmarkResetOnSameRuntimeImageUpgrade(t *testing.T) {
 	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
 	t.Setenv("PRESET_REGISTRY_NAME", "mcr.microsoft.com/aks/kaito")
+	t.Setenv(image.BaseImageTagEnv, "0.0.1")
+	t.Setenv(image.BaseCPUImageTagEnv, "0.0.1")
 	testutil.RegisterTestModel()
 	oldNAP := featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning]
 	t.Cleanup(func() { featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] = oldNAP })
@@ -105,7 +107,7 @@ func TestBenchmarkResetOnSameRuntimeImageUpgrade(t *testing.T) {
 			require.NoError(t, r.applyInference(t.Context(), ws))
 			before := &appsv1.StatefulSet{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(ws), before))
-			desiredTag, err := inference.GetBaseImageTag(catalog.MustGet("base"))
+			desiredTag, err := inference.GetBaseImageTag(image.BaseImage("base"))
 			require.NoError(t, err)
 			before.Spec.Template.Spec.Containers[0].Image = "mcr.microsoft.com/kaito/kaito-base:deployed-old"
 			require.NoError(t, c.Update(t.Context(), before))

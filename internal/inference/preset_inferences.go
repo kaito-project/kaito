@@ -581,20 +581,13 @@ func GetBaseImageName(baseImage pkgmodel.Metadata) string {
 	return image.PresetImageName(baseImage.Registry, baseImage.Name, baseImage.Tag)
 }
 
-// GetBaseImageTag returns the selected base image's catalog tag, unchanged,
-// for upgrade authorization. This is the image version, not the inference engine
-// version packaged inside the image. Missing tags, digest-pinned references, and
-// tags unsuitable for Kubernetes labels fail closed.
-//
-// Examples (current catalog entries):
-//
-//	GetBaseImageTag(metadata.MustGet("base"))          // "0.6.4", nil
-//	GetBaseImageTag(metadata.MustGet("base-cpu")) // "0.0.2", nil
-//	GetBaseImageTag(pkgmodel.Metadata{Registry: "localhost:5000", Name: "base", Tag: "v0.0.3"}) // "v0.0.3", nil
-//	GetBaseImageTag(pkgmodel.Metadata{Registry: "registry.example", Name: "base"}) // "", error (no explicit tag)
+// GetBaseImageTag returns the selected base image's tag, unchanged, for upgrade
+// authorization. This is the image version, not the inference engine version
+// inside the image. Missing tags, digest-pinned references, and tags unsuitable
+// for Kubernetes labels fail closed.
 func GetBaseImageTag(baseImage pkgmodel.Metadata) (string, error) {
 	if baseImage.Tag == "" {
-		return "", fmt.Errorf("base image %q has no explicit catalog tag", baseImage.Name)
+		return "", fmt.Errorf("base image %q has no tag", baseImage.Name)
 	}
 	if errs := validation.IsValidLabelValue(baseImage.Tag); len(errs) > 0 {
 		return "", fmt.Errorf("base image tag %q is not a valid upgrade label: %v", baseImage.Tag, errs)

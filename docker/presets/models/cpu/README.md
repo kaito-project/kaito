@@ -28,11 +28,11 @@ version, independently of the GPU `KAITO_BASE_IMG_TAG`. The same target can
 push to a development registry with `OUTPUT_TYPE=type=image,push=true`.
 Production publication follows the release workflow, not a local Makefile push.
 
-Publication uses the existing runtime-image workflow and the `base-cpu`
-entry in `pkg/catalog/base_images.yaml`. This image has its own tag
-history; adding it does not change the existing GPU `base` image tag. The shared
-E2E setup builds it alongside the GPU image when `build_kaito_base_image` is true;
-this does not add a CPU inference E2E test.
+Publication follows the same process as the GPU `base` image; see
+[`docs/preset-image-building-process.md`](../../../../docs/preset-image-building-process.md).
+The `base-cpu` entry in `pkg/catalog/base_images.yaml` is generated. The shared
+E2E setup resolves it alongside the GPU image: it reuses the build from `main` or
+builds it into the test registry. This does not add a CPU inference E2E test.
 
 This is image/build plumbing only. It does not enable CPU preset inference in
 KAITO, change CPU scheduling or validation, or add a transformers CPU runtime.

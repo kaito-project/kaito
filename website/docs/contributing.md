@@ -56,7 +56,8 @@ az aks update -n $CLUSTER_NAME -g $RESOURCE_GROUP --attach-acr $ACR_NAME
 
 - `cluster_name`: The name of your Kubernetes cluster. If omitted, Tilt defaults to your current kubectl context.
 
-- `preset_registry_name`: Overrides the registry the controller pulls preset base images from (e.g. `<acr_name>.azurecr.io`). When unset, the chart default (`mcr.microsoft.com/aks/kaito`) is used.
+- `preset_registry_name`: Overrides the registry the controller pulls preset base images from (e.g. `<acr_name>.azurecr.io`). When unset, `ghcr.io/kaito-project/kaito` is used, where `main` publishes the base images.
+- `base_image_tag`, `base_cpu_image_tag`: Override the tags of the `kaito-base` and `kaito-base-cpu` images. When unset, the content hash of each image's build inputs in your checkout (`hack/base-image-hash.sh`) is used. `main` publishes those tags only for build inputs that have merged, so point these settings and `preset_registry_name` at images you built when you change the runtime.
 
 - `feature_gates`: A map of controller feature gates to enable. For example:
 

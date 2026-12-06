@@ -7,47 +7,61 @@ This document describes how KAITO builds, tests, and publishes its shared infere
 ## Principles
 
 - A base image has two identities. Between releases it is identified by a **content hash** of its build inputs. At a release it is published under the **KAITO release version**.
+- The Workspace controller is told which base images to deploy when it is installed, not when it is built.
 - Nobody edits an image tag by hand. A runtime change is a change to the build inputs, and nothing else.
-- Pull requests build a base image only when its inputs changed, and reuse earlier builds otherwise.
+- Pull requests build a base image only when its inputs differ from `main`, and reuse the build from `main` otherwise.
 
 ## Build inputs and the content hash
 
-`hack/base-image-hash.sh` owns the list of files that go into each image and prints two hashes per image:
+`hack/base-image-hash.sh` prints two hashes per image. Each one covers whole directories, so a file added to them is picked up without a change to the script. Tests and documentation are left out.
 
 | Hash | Inputs | Used for |
 | --- | --- | --- |
-| Dependency hash | The Dockerfile and [`presets/workspace/dependencies/requirements.txt`](../presets/workspace/dependencies/requirements.txt) | Choosing between the full and the FastCheck E2E suite |
-| Full hash | The dependency inputs plus every file the Dockerfile copies into the image | The development image tag |
+| Dependency hash | The image's Dockerfile directory and [`presets/workspace/dependencies/`](../presets/workspace/dependencies/) | Choosing between the full and the FastCheck E2E suite |
+| Full hash | The image's Dockerfile directory and [`presets/workspace/`](../presets/workspace/) | The development image tag |
 
-The Dockerfiles are [`docker/presets/models/tfs/Dockerfile`](../docker/presets/models/tfs/Dockerfile) for `kaito-base` and [`docker/presets/models/cpu/Dockerfile`](../docker/presets/models/cpu/Dockerfile) for `kaito-base-cpu`.
-
-When a Dockerfile starts copying a new path, add that path to the input list in the script. CI fails if a Dockerfile copies a path that is not on the list.
+The Dockerfile directories are [`docker/presets/models/tfs/`](../docker/presets/models/tfs/) for `kaito-base` and [`docker/presets/models/cpu/`](../docker/presets/models/cpu/) for `kaito-base-cpu`. A Dockerfile that copies a file from outside these directories needs that directory added to the script.
 
 ## Image tags and registries
 
 | Image | Written by | Read by |
 | --- | --- | --- |
-| `ghcr.io/kaito-project/kaito/kaito-base:<full-hash>` | Builds on `main` only | E2E, nightly controller images |
-| `ghcr.io/kaito-project/kaito/kaito-base-ci:pr-<full-hash>` | Pull request builds | E2E only |
-| `mcr.microsoft.com/aks/kaito/kaito-base:X.Y.Z` | The release pipeline | Released controllers |
+| `ghcr.io/kaito-project/kaito/kaito-base:<full-hash>` | Builds on `main` only | E2E, development installs |
+| `<test registry of the run>/kaito-base:<version of the run>` | Each E2E run | The cluster of that run |
+| `mcr.microsoft.com/aks/kaito/kaito-base:X.Y.Z` | The release pipeline | Released charts |
 
 `kaito-base-cpu` follows the same three forms. The release tag has no `v` prefix, matching the controller image.
 
-Pull requests never write the canonical hash tag, so a pull request cannot replace an image that nightly controllers pull. Hash-tagged images older than about 90 days are pruned.
+Only `main` writes to GHCR. A pull request reads from it and keeps what it builds in the test registry of its run, which is deleted with the run. Old hash-tagged images are not pruned yet.
 
 Tags published before this process, such as `kaito-base:0.7.1`, stay in MCR for the controllers that reference them.
 
 ## How the controller picks its base image
 
-[`pkg/catalog/base_images.yaml`](../pkg/catalog/base_images.yaml) no longer records a tag. The registry and tag are injected when the Workspace controller is built:
+[`pkg/catalog/base_images.yaml`](../pkg/catalog/base_images.yaml) no longer records a tag, and the controller image does not contain one. The controller reads the registry and the tags from its environment, which the Workspace Helm chart sets from three values:
 
-| Controller build | Registry | Tag |
+| Chart value | Environment variable | Default |
 | --- | --- | --- |
-| Pull request E2E | GHCR | `<full-hash>` or `pr-<full-hash>` |
-| `main` and nightly | GHCR | `<full-hash>` |
-| Release `vX.Y.Z` | MCR | `X.Y.Z` |
+| `presetRegistryName` | `PRESET_REGISTRY_NAME` | `mcr.microsoft.com/aks/kaito` |
+| `baseImageTag`, for `kaito-base` | `BASE_IMAGE_TAG` | The chart `appVersion` |
+| `baseCPUImageTag`, for `kaito-base-cpu` | `BASE_CPU_IMAGE_TAG` | The chart `appVersion` |
 
-The `runtimeVersion` fields and the `kaito-base-images` Helm ConfigMap are generated from `requirements.txt`. Do not edit them by hand.
+Both images use the same registry. Who sets the values:
+
+| Install | Registry | Tags |
+| --- | --- | --- |
+| Release chart `X.Y.Z` | The chart default, MCR | The chart default, `X.Y.Z` for both |
+| Workspace, MIG, and upgrade E2E | The registry of the run, which receives a copy of the images | The version of the run for both |
+| `make az-patch-install-helm`, `make aws-patch-install-helm`, `make run-workspace`, and Tilt | GHCR | The `<full-hash>` of each image in the checkout |
+
+- A release needs no extra step: the chart `appVersion` is the release version, which is the tag the release publishes.
+- The `make` targets take the values from `BASE_IMAGE_REGISTRY`, `BASE_IMAGE_TAG`, and `BASE_CPU_IMAGE_TAG` in the [`Makefile`](../Makefile), and fail when a hash cannot be computed. Tilt takes them from `preset_registry_name`, `base_image_tag`, and `base_cpu_image_tag` in `tilt-settings.yaml`. Set them to point an install at other images.
+- A checkout with runtime changes has a hash that `main` has not published. Build the image yourself and set the values to it.
+- The chart on `main` defaults to a release tag that is not published until the release. Install it with the three values set, as the development installs do. This includes an install of a nightly controller image.
+- A controller whose environment lacks a tag exits at startup.
+- The preset regression and auto-upgrade workflows still point the controller at a test registry by adding `tag` and `registry` to an entry of `base_images.yaml` before they build it. A pinned entry is used as written.
+
+`base_images.yaml` and the `kaito-base-images` Helm ConfigMap are generated by `make generate-base-image-metadata`. The `runtimeVersion` fields come from `requirements.txt` and, for `kaito-base-cpu`, from the upstream image in its Dockerfile. Do not edit them by hand.
 
 Model metadata is maintained separately in [`pkg/catalog/model_catalog.yaml`](../pkg/catalog/model_catalog.yaml).
 
@@ -56,13 +70,10 @@ Model metadata is maintained separately in [`pkg/catalog/model_catalog.yaml`](..
 ```mermaid
 graph TD
   A[Compute full hash] --> B{kaito-base:hash in GHCR?}
-  B -->|Yes| F[Reuse image]
-  B -->|No| C{kaito-base-ci:pr-hash in GHCR?}
-  C -->|Yes| F
-  C -->|No| D[Build with registry cache]
-  D --> E[Push kaito-base-ci:pr-hash]
-  E --> F
-  F --> G[Build Workspace controller with injected tag]
+  B -->|Yes| C[Copy it into the test registry]
+  B -->|No| D[Build into the test registry with the cache from main]
+  C --> G[Install the Workspace chart with that registry and tag]
+  D --> G
   G --> H{Dependency hash changed vs main?}
   H -->|Yes| I[Full E2E]
   H -->|No| J[FastCheck E2E]
@@ -70,12 +81,13 @@ graph TD
 
 - A change to runtime Python files rebuilds only the final copy layers, because the dependency layer comes from the registry cache.
 - A change that does not touch any build input builds nothing.
-- Pull requests from forks cannot push to GHCR. They build locally with a read-only cache.
+- A pull request that changes a build input rebuilds the image on every push. When it changes the dependencies, each of those builds installs them again, because only `main` writes the cache.
+- Pull requests need no write access to GHCR, so pull requests from forks behave the same.
 - When the image is built, E2E also checks that [`pkg/catalog/vllm_model_arch_list.txt`](../pkg/catalog/vllm_model_arch_list.txt) matches the new image.
 
 ## Builds on `main`
 
-On every merge to `main`, `.github/workflows/publish-runtime-mcr-image.yaml` computes the full hash and builds and pushes `kaito-base:<full-hash>` and `kaito-base-cpu:<full-hash>` to GHCR when they are missing. Nightly controller images reference these tags.
+On every merge to `main`, `.github/workflows/publish-runtime-ghcr-image.yaml` computes the full hash and builds and pushes `kaito-base:<full-hash>` and `kaito-base-cpu:<full-hash>` to GHCR when they are missing. Development installs from `main` reference these tags.
 
 ## Release publishing
 
@@ -90,29 +102,29 @@ graph TD
   D -->|No| F[Stop the release]
 ```
 
-- Release images are rebuilt from the tagged source, not promoted from GHCR. A rebuild can pick up newer OS packages than the pull request build, so each release candidate runs the full E2E suite against its own images.
+- Release images are rebuilt from the tagged source, not promoted from GHCR. A rebuild can pick up newer OS packages than the pull request build, so from step 3 each release candidate runs the full E2E suite against its own images. Until then a release E2E run copies or builds the images into the registry of the release, as a pull request run does.
 - The controller and chart are not published until both base image tags exist in MCR.
 - A fix that only affects the base image, such as a CVE fix, ships in a KAITO patch release.
 
 ### Effect on running workloads
 
-Auto-upgrade compares the image tag. Because the tag changes on every release, upgrading the controller rolls every Workspace that opted in to auto-upgrade, including when the runtime did not change. Maintenance windows still apply.
+Auto-upgrade compares the image tag. Because the chart sets a new tag on every release, upgrading the chart rolls every Workspace that opted in to auto-upgrade, including when the runtime did not change. Maintenance windows still apply.
 
 ## Changing the runtime
 
-1. Edit the build inputs: `requirements.txt` for a dependency bump, or the runtime files under [`presets/workspace/`](../presets/workspace/).
+1. Edit the build inputs: `requirements.txt` for a dependency bump, the upstream image in the `FROM` line of the CPU Dockerfile for `kaito-base-cpu`, or the runtime files under [`presets/workspace/`](../presets/workspace/).
 2. Regenerate the derived metadata and run the checks:
 
    ```bash
-   make generate
-   make compare-base-image-configs
+   make generate-base-image-metadata
+   make verify-base-image-metadata
    make unit-test
    ```
 
-3. For a vLLM upgrade, regenerate the architecture allowlist once the pull request image is pullable:
+3. For a vLLM upgrade, regenerate the architecture allowlist from an image built from the change. `BASE_IMAGE` defaults to the image that `main` publishes for the current build inputs, which does not exist before the merge:
 
    ```bash
-   make generate-vllm-arch-list
+   BASE_IMAGE=<image built from the change> make generate-vllm-arch-list
    ```
 
 4. Describe the runtime change in the pull request so it reaches the release notes. There is no tag or tag history to update.
@@ -122,13 +134,13 @@ Auto-upgrade compares the image tag. Because the tag changes on every release, u
 | Step | Change | Replaces |
 | --- | --- | --- |
 | 1 | Hash script, GHCR reuse, and registry cache in E2E | Building both images from scratch whenever the tag is missing from MCR |
-| 2 | Build-time tag injection, generated `runtimeVersion` and ConfigMap, `tag` removed from `base_images.yaml` | Hand-edited tag and tag history |
-| 3 | Release pipeline publishes `X.Y.Z` and gates the controller publish | Publishing when `base_images.yaml` changes on `main` |
+| 2 | Tags set at install time through the `baseImageTag` and `baseCPUImageTag` chart values, generated `runtimeVersion` and ConfigMap, `tag` removed from `base_images.yaml` | Hand-edited tag and tag history |
+| 3 | Release pipeline publishes `X.Y.Z` and gates the controller publish | Publishing by hand with `publish-runtime-mcr-image.yaml` |
 
-Steps 2 and 3 ship in the same KAITO release, so that no released controller references a hash tag.
+Steps 2 and 3 ship in the same KAITO release, so that the release chart points at a tag that the release publishes.
 
 ## Previous process
 
 - `base_images.yaml` records a hand-maintained tag for each image. The tag is bumped for every runtime change.
-- E2E uses `.github/determine_missing_base_images.py` to check whether that tag exists in MCR. When it is missing, `.github/actions/e2e-base-setup/action.yaml` builds both images in the per-run test registry, overrides the embedded registry and tag, and runs the full E2E suite.
-- A change to `base_images.yaml` on `main` triggers `.github/workflows/publish-runtime-mcr-image.yaml`, which publishes the image when its tag is absent from MCR.
+- E2E checks whether that tag exists in MCR. When it is missing, `.github/actions/e2e-base-setup/action.yaml` builds both images in the per-run test registry, overrides the embedded registry and tag, and runs the full E2E suite.
+- A change to `base_images.yaml` on `main` triggers `.github/workflows/publish-runtime-mcr-image.yaml`, which publishes the image when its tag is absent from MCR. Since step 2 that workflow is started by hand with the tag to publish and refuses a tag that MCR already has, until step 3 replaces it.

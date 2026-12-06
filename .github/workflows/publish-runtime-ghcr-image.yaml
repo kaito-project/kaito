@@ -1,0 +1,61 @@
+name: Publish KAITO runtime image to GHCR
+
+# Builds the base images for main and tags them with the content hash of their
+# build inputs. E2E runs reuse these images instead of rebuilding them.
+# See docs/preset-image-building-process.md.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CRANE_VERSION: "v0.20.2"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      - name: Download crane
+        run: |
+          wget -q "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" -O /tmp/crane.tar.gz
+          tar -xzf /tmp/crane.tar.gz -C /tmp crane
+          sudo mv /tmp/crane /usr/local/bin/crane
+
+      - name: Log in to GHCR
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Find images missing from GHCR
+        id: missing
+        run: |
+          export GHCR_REPO="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          echo "GHCR_REPO=$GHCR_REPO" >> "$GITHUB_ENV"
+          echo "images=$(.github/base_images.sh missing | xargs)" >> "$GITHUB_OUTPUT"
+
+      # The GPU image does not fit in the free space of a hosted runner.
+      - name: Free disk space
+        if: steps.missing.outputs.images != ''
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build and push
+        if: steps.missing.outputs.images != ''
+        run: |
+          make docker-buildx
+          .github/base_images.sh publish

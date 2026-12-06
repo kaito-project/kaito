@@ -13,7 +13,7 @@ helm install workspace ./charts/kaito/workspace  \
 
 The chart deploys the `kaito-base` and `kaito-base-cpu` images that its release
 published. Between releases those tags do not exist yet: set
-`presetRegistryName`, `baseImageTag` and `baseCPUImageTag` as described in
+`baseImageRegistry`, `baseImageTag` and `baseCPUImageTag` as described in
 [the base image process](../../../docs/preset-image-building-process.md).
 
 ## Values
@@ -34,8 +34,9 @@ published. Between releases those tags do not exist yet: set
 | podSecurityContext.runAsNonRoot                | bool   | `true`                                                   | Allowed values: `true`, `false`. Must stay `true` on restricted PSS clusters. |
 | podSecurityContext.seccompProfile.type         | string | `"RuntimeDefault"`                                       | Allowed values: `RuntimeDefault`, `Localhost`, `Unconfined`.  |
 | presetRegistryName                             | string | `"mcr.microsoft.com/aks/kaito"`                          | Registry used to pull preset inference/tuning images.         |
-| baseImageTag                                   | string | `""`                                                     | Tag of the `kaito-base` image in `presetRegistryName`. Defaults to the chart `appVersion`. |
-| baseCPUImageTag                                | string | `""`                                                     | Tag of the `kaito-base-cpu` image in `presetRegistryName`. Defaults to the chart `appVersion`. |
+| baseImageRegistry                              | string | `""`                                                     | Registry of the `kaito-base` and `kaito-base-cpu` images. Defaults to `presetRegistryName`. |
+| baseImageTag                                   | string | `""`                                                     | Tag of the `kaito-base` image. Defaults to the chart `appVersion`. |
+| baseCPUImageTag                                | string | `""`                                                     | Tag of the `kaito-base-cpu` image. Defaults to the chart `appVersion`. |
 | replicaCount                                   | int    | `1`                                                      | Controller replicas. Non-negative integer; leader election enables HA when >1. |
 | deploymentStrategy.rollingUpdate.maxUnavailable| int / string | `1`                                                | Integer or percentage string (e.g. `"50%"`) per Kubernetes rolling update semantics. |
 | resources.limits.cpu                           | string | `"500m"`                                                 | Kubernetes CPU quantity.                                      |

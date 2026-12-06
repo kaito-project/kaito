@@ -480,7 +480,7 @@ az-patch-install-helm: base-image-tags ## Install KAITO workspace Helm chart and
 	yq -i '(.image.repository)                                              = "$(REGISTRY)/workspace"'                    ./charts/kaito/workspace/values.yaml
 	yq -i '(.image.tag)                                                     = "$(IMG_TAG)"'                               ./charts/kaito/workspace/values.yaml
 	yq -i '(.clusterName)                                                   = "$(AZURE_CLUSTER_NAME)"'                    ./charts/kaito/workspace/values.yaml
-	yq -i '(.presetRegistryName)                                            = "$(BASE_IMAGE_REGISTRY)"'                   ./charts/kaito/workspace/values.yaml
+	yq -i '(.baseImageRegistry)                                             = "$(BASE_IMAGE_REGISTRY)"'                   ./charts/kaito/workspace/values.yaml
 	yq -i '(.baseImageTag)                                                  = "$(BASE_IMAGE_TAG)"'                        ./charts/kaito/workspace/values.yaml
 	yq -i '(.baseCPUImageTag)                                               = "$(BASE_CPU_IMAGE_TAG)"'                    ./charts/kaito/workspace/values.yaml
 
@@ -516,7 +516,7 @@ aws-patch-install-helm: base-image-tags ## Install KAITO workspace Helm chart an
 	yq -i '(.image.tag)                                                     = "$(IMG_TAG)"'                               	./charts/kaito/workspace/values.yaml
 	yq -i '(.clusterName)                                                   = "$(AWS_CLUSTER_NAME)"'                    		./charts/kaito/workspace/values.yaml
 	yq -i '(.cloudProviderName)                                             = "aws"'                                        ./charts/kaito/workspace/values.yaml
-	yq -i '(.presetRegistryName)                                            = "$(BASE_IMAGE_REGISTRY)"'                     ./charts/kaito/workspace/values.yaml
+	yq -i '(.baseImageRegistry)                                             = "$(BASE_IMAGE_REGISTRY)"'                     ./charts/kaito/workspace/values.yaml
 	yq -i '(.baseImageTag)                                                  = "$(BASE_IMAGE_TAG)"'                          ./charts/kaito/workspace/values.yaml
 	yq -i '(.baseCPUImageTag)                                               = "$(BASE_CPU_IMAGE_TAG)"'                      ./charts/kaito/workspace/values.yaml
 
@@ -596,7 +596,7 @@ build-workspace: manifests generate fmt vet ## Build manager binary.
 
 .PHONY: run-workspace
 run-workspace: manifests generate fmt vet base-image-tags ## Run a controller from your host.
-	PRESET_REGISTRY_NAME="$(BASE_IMAGE_REGISTRY)" BASE_IMAGE_TAG="$(BASE_IMAGE_TAG)" BASE_CPU_IMAGE_TAG="$(BASE_CPU_IMAGE_TAG)" \
+	BASE_IMAGE_REGISTRY="$(BASE_IMAGE_REGISTRY)" BASE_IMAGE_TAG="$(BASE_IMAGE_TAG)" BASE_CPU_IMAGE_TAG="$(BASE_CPU_IMAGE_TAG)" \
 		go run -ldflags "$(LDFLAGS)" ./cmd/workspace/main.go
 
 .PHONY: localbin

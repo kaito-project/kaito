@@ -163,7 +163,7 @@ func main() {
 	for _, name := range image.BaseImageNames() {
 		if _, err := inference.GetBaseImageTag(image.BaseImage(name)); err != nil {
 			klog.ErrorS(err, "cannot resolve the base image; the Helm chart sets its registry and tag on the controller",
-				"image", name, "registryEnv", "PRESET_REGISTRY_NAME", "tagEnv", image.TagEnv(name))
+				"image", name, "registryEnv", image.BaseImageRegistryEnv, "tagEnv", image.TagEnv(name))
 			os.Exit(1)
 		}
 	}

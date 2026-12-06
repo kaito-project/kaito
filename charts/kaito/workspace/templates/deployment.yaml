@@ -82,6 +82,8 @@ spec:
                   fieldPath: metadata.namespace
             - name: PRESET_REGISTRY_NAME
               value: {{ .Values.presetRegistryName | quote }}
+            - name: BASE_IMAGE_REGISTRY
+              value: {{ .Values.baseImageRegistry | default .Values.presetRegistryName | quote }}
             - name: BASE_IMAGE_TAG
               value: {{ .Values.baseImageTag | default .Chart.AppVersion | quote }}
             - name: BASE_CPU_IMAGE_TAG

@@ -29,6 +29,22 @@ func TestBaseImageTakesTagFromEnvironment(t *testing.T) {
 	assert.Empty(t, BaseImage("base").Tag)
 }
 
+// The base images have their own registry, so that pointing them at a test
+// registry leaves the other preset images where they are.
+func TestBaseImageRegistry(t *testing.T) {
+	t.Setenv("PRESET_REGISTRY_NAME", "preset.example")
+	t.Setenv(BaseImageTagEnv, "1a2b")
+
+	t.Setenv(BaseImageRegistryEnv, "base.example")
+	base := BaseImage("base")
+	assert.Equal(t, "base.example/kaito-base:1a2b", PresetImageName(base.Registry, base.Name, base.Tag))
+	assert.Equal(t, "preset.example/kaito-phi:1", PresetImageName("", "phi", "1"))
+
+	t.Setenv(BaseImageRegistryEnv, "")
+	base = BaseImage("base")
+	assert.Equal(t, "preset.example/kaito-base:1a2b", PresetImageName(base.Registry, base.Name, base.Tag))
+}
+
 func TestBaseImageNames(t *testing.T) {
 	assert.Equal(t, []string{"base", "base-cpu"}, BaseImageNames())
 }

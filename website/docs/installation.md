@@ -55,7 +55,7 @@ helm upgrade --install kaito-workspace ./charts/kaito/workspace \
   --set image.repository=ghcr.io/kaito-project/kaito/workspace \
   --set image.tag=nightly-latest \
   --set image.pullPolicy=Always \
-  --set presetRegistryName=ghcr.io/kaito-project/kaito \
+  --set baseImageRegistry=ghcr.io/kaito-project/kaito \
   --set baseImageTag="$(hack/base-image-hash.sh base)" \
   --set baseCPUImageTag="$(hack/base-image-hash.sh base-cpu)" \
   --wait \

@@ -21,11 +21,13 @@ import (
 	"github.com/kaito-project/kaito/pkg/model"
 )
 
-// The environment variables that hold the tags of the base images. The Helm
-// chart sets them on the Workspace controller, next to PRESET_REGISTRY_NAME.
+// The environment variables that hold the registry and the tags of the base
+// images. The Helm chart sets them on the Workspace controller. The registry
+// is separate from PRESET_REGISTRY_NAME, which other preset images also use.
 const (
-	BaseImageTagEnv    = "BASE_IMAGE_TAG"
-	BaseCPUImageTagEnv = "BASE_CPU_IMAGE_TAG"
+	BaseImageRegistryEnv = "BASE_IMAGE_REGISTRY"
+	BaseImageTagEnv      = "BASE_IMAGE_TAG"
+	BaseCPUImageTagEnv   = "BASE_CPU_IMAGE_TAG"
 )
 
 var baseImageTagEnvs = map[string]string{
@@ -50,11 +52,15 @@ func TagEnv(name string) string {
 }
 
 // BaseImage returns the catalog metadata of the named base image. An entry
-// that does not pin its own tag takes it from the environment.
+// that does not pin its own tag takes the tag and the registry from the
+// environment. An empty registry falls back to PRESET_REGISTRY_NAME.
 func BaseImage(name string) model.Metadata {
 	m := catalog.MustGet(name)
 	if m.Tag == "" {
 		m.Tag = os.Getenv(TagEnv(name))
+		if m.Registry == "" {
+			m.Registry = os.Getenv(BaseImageRegistryEnv)
+		}
 	}
 	return m
 }

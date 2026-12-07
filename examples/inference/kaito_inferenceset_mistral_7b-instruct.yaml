@@ -1,0 +1,25 @@
+apiVersion: kaito.sh/v1alpha1
+kind: InferenceSet
+metadata:
+  annotations:
+    scaledobject.kaito.sh/auto-provision: "true"
+    scaledobject.kaito.sh/metricName: "vllm:num_requests_waiting"
+    scaledobject.kaito.sh/threshold: "10"
+  name: mistral-7b-instruct
+  namespace: default
+spec:
+  replicas: 1
+  nodeCountLimit: 5
+  labelSelector:
+    matchLabels:
+      apps: mistral-7b-instruct
+  template:
+    metadata:
+      labels:
+        apps: mistral-7b-instruct
+    inference:
+      preset:
+        accessMode: public
+        name: mistral-7b-instruct
+    resource:
+      instanceType: Standard_NC24ads_A100_v4

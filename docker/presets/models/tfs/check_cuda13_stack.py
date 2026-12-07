@@ -51,7 +51,22 @@ def main():
     check_runai_streamer()
     assert torch.__version__.split("+")[0] == "2.14.0"
     assert torch.version.cuda == "13.0"
-    assert version("lmcache") == "0.5.9+kaito.1"
+    assert version("lmcache") == "0.5.9+kaito.2"
+    for package in (
+        "opentelemetry-api",
+        "opentelemetry-sdk",
+        "opentelemetry-exporter-otlp",
+        "opentelemetry-exporter-otlp-proto-common",
+        "opentelemetry-exporter-otlp-proto-grpc",
+        "opentelemetry-exporter-otlp-proto-http",
+        "opentelemetry-proto",
+    ):
+        assert version(package) == "1.45.2", package
+    for package in (
+        "opentelemetry-exporter-prometheus",
+        "opentelemetry-semantic-conventions",
+    ):
+        assert version(package) == "0.66b2", package
     assert version("nixl") == "1.5.2+kaito.1"
     assert version("nixl-cu13") == "1.5.2"
     for package in ("nixl-cu12", "nvidia-cuda-runtime-cu12"):

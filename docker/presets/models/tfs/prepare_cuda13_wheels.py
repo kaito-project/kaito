@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # Copyright (c) KAITO authors.
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -39,6 +38,7 @@ WHEELS = {
         "url": "https://files.pythonhosted.org/packages/11/79/936af42edf90a7bd4e41a6cac89c913d4b47fa48a26b042d5129a9242ee3/decord-0.6.0-py3-none-manylinux2010_x86_64.whl",
         "sha256": "51997f20be8958e23b7c4061ba45d0efcd86bffd5fe81c695d0befee0d442976",
         "version": "0.6.0",
+        "local": "kaito.1",
         "replacements": {},
         # The ctypes library has no CPython extension ABI. Match the published
         # filename's py3-none tag; upstream WHEEL erroneously says cp36-cp36m.
@@ -50,17 +50,19 @@ WHEELS = {
         "url": "https://files.pythonhosted.org/packages/00/d8/12c46d1e11178fa18a4fb7a099f259028e8cda54eeccb53f2d7c379496c8/lmcache-0.5.9-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
         "sha256": "d22edce38b41bbd793ecbac5c50ea2429b2e3d9dca30ebced4df2d64385a6dc9",
         "version": "0.5.9",
+        "local": "kaito.2",
         "replacements": {
-            "Requires-Dist: opentelemetry-api<=1.40.0,>=1.20.0": "Requires-Dist: opentelemetry-api==1.45.1",
-            "Requires-Dist: opentelemetry-sdk>=1.20.0": "Requires-Dist: opentelemetry-sdk==1.45.1",
-            "Requires-Dist: opentelemetry-exporter-otlp>=1.20.0": "Requires-Dist: opentelemetry-exporter-otlp==1.45.1",
-            "Requires-Dist: opentelemetry-exporter-prometheus<=0.61b0,>=0.50b0": "Requires-Dist: opentelemetry-exporter-prometheus==0.66b1",
+            "Requires-Dist: opentelemetry-api<=1.40.0,>=1.20.0": "Requires-Dist: opentelemetry-api==1.45.2",
+            "Requires-Dist: opentelemetry-sdk>=1.20.0": "Requires-Dist: opentelemetry-sdk==1.45.2",
+            "Requires-Dist: opentelemetry-exporter-otlp>=1.20.0": "Requires-Dist: opentelemetry-exporter-otlp==1.45.2",
+            "Requires-Dist: opentelemetry-exporter-prometheus<=0.61b0,>=0.50b0": "Requires-Dist: opentelemetry-exporter-prometheus==0.66b2",
         },
     },
     "nixl": {
         "url": "https://files.pythonhosted.org/packages/07/25/670a0913285e12d3682520ecb10e50fb4fc01cbbb107e192a6666b6f5731/nixl-1.5.2-py3-none-any.whl",
         "sha256": "e4ef5e16f60be11622030e23333387bd73101102fc9f62efa1c99021d51550a6",
         "version": "1.5.2",
+        "local": "kaito.1",
         "replacements": {
             "Requires-Dist: nixl-cu12==1.5.2": None,
         },
@@ -73,7 +75,7 @@ def patch_wheel(name, data, output):
     if hashlib.sha256(data).hexdigest() != spec["sha256"]:
         raise ValueError(f"{name}: upstream wheel SHA256 mismatch")
     version = spec["version"]
-    local_version = version + "+kaito.1"
+    local_version = version + "+" + spec["local"]
     old_info = f"{name}-{version}.dist-info/"
     new_info = f"{name}-{local_version}.dist-info/"
     replacements = {

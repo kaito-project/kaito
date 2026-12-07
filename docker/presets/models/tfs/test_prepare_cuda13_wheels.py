@@ -33,6 +33,25 @@ import prepare_cuda13_wheels as build
 
 
 class CompatibilityWheelTests(unittest.TestCase):
+    def test_lmcache_otel_security_pins_match_runtime_requirements(self):
+        root = Path(__file__).resolve().parents[4]
+        requirements = (
+            (root / "presets/workspace/dependencies/requirements.txt")
+            .read_text()
+            .splitlines()
+        )
+        spec = build.WHEELS["lmcache"]
+        self.assertIn("lmcache==0.5.9+kaito.2", requirements)
+        for package, version in {
+            "opentelemetry-api": "1.45.2",
+            "opentelemetry-sdk": "1.45.2",
+            "opentelemetry-exporter-otlp": "1.45.2",
+            "opentelemetry-exporter-prometheus": "0.66b2",
+        }.items():
+            pin = f"{package}=={version}"
+            self.assertIn(pin, requirements)
+            self.assertIn("Requires-Dist: " + pin, spec["replacements"].values())
+
     def test_patches_are_reproducible_and_preserve_payload(self):
         for name, spec in build.WHEELS.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
@@ -75,7 +94,9 @@ class CompatibilityWheelTests(unittest.TestCase):
                             native.external_attr,
                         )
                         metadata = wheel.read(
-                            info.replace(spec["version"], spec["version"] + "+kaito.1")
+                            info.replace(
+                                spec["version"], spec["version"] + "+" + spec["local"]
+                            )
                             + "METADATA"
                         ).decode()
                         self.assertIn(
@@ -142,7 +163,7 @@ class CompatibilityWheelTests(unittest.TestCase):
                             continue
                         renamed = member.replace(
                             f"{name}-{spec['version']}.dist-info/",
-                            f"{name}-{spec['version']}+kaito.1.dist-info/",
+                            f"{name}-{spec['version']}+{spec['local']}.dist-info/",
                             1,
                         )
                         self.assertEqual(
@@ -158,10 +179,10 @@ class CompatibilityWheelTests(unittest.TestCase):
                         )
 
     def verify_wheel(self, path, name, spec):
-        info = f"{name}-{spec['version']}+kaito.1.dist-info/"
+        info = f"{name}-{spec['version']}+{spec['local']}.dist-info/"
         with zipfile.ZipFile(path) as wheel:
             metadata = wheel.read(info + "METADATA").decode().splitlines()
-            self.assertIn("Version: " + spec["version"] + "+kaito.1", metadata)
+            self.assertIn("Version: " + spec["version"] + "+" + spec["local"], metadata)
             for old, new in spec["replacements"].items():
                 self.assertNotIn(old, metadata)
                 if new:

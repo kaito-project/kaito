@@ -15,16 +15,16 @@ numpy<3.0,>=1.25.0
 sentencepiece==0.2.1
 jinja2>=3.1.0
 starlette>=0.49.1
-lmcache==0.5.9+kaito.1
+lmcache==0.5.9+kaito.2
 # CUDA 13 bindings and matching dispatcher. The dispatcher wheel is narrowed to
 # the selected CUDA major by prepare_cuda13_wheels.py (without --no-deps).
 nixl-cu13==1.5.2
 nixl==1.5.2+kaito.1
 # LMCache's OTel cap is patched and tested against this exact version family.
-opentelemetry-api==1.45.1
-opentelemetry-sdk==1.45.1
-opentelemetry-exporter-otlp==1.45.1
-opentelemetry-exporter-prometheus==0.66b1
+opentelemetry-api==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp==1.45.2
+opentelemetry-exporter-prometheus==0.66b2
 
 # For the Ray dashboard and multi-node serving. vLLM's CUDA wheel does not declare
 # a Ray dependency, so ray[default] is pinned explicitly.

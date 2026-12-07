@@ -11,8 +11,7 @@ helm install workspace ./charts/kaito/workspace  \
 --namespace kaito-workspace --create-namespace
 ```
 
-The chart deploys the `kaito-base` and `kaito-base-cpu` images that its release
-published. Between releases those tags do not exist yet: set
+Between releases the default base image tags do not exist yet. Set
 `baseImageRegistry`, `baseImageTag` and `baseCPUImageTag` as described in
 [the base image process](../../../docs/preset-image-building-process.md).
 

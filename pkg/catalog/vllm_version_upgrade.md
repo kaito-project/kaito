@@ -17,11 +17,9 @@ init or a model that silently gets the wrong parser.
 
 ## 2. Regenerate the base image metadata
 
-There is no image tag to bump. The base image is identified by a content hash of
-its build inputs between releases and by the KAITO version at a release; see
+There is no image tag to bump; see
 [`docs/preset-image-building-process.md`](../../docs/preset-image-building-process.md).
-
-Regenerate the recorded engine versions, which are derived from the pins:
+Regenerate the recorded engine versions:
 
 ```bash
 make generate-base-image-metadata   # writes the two files below
@@ -44,9 +42,8 @@ regenerate it against the **new** base image:
 BASE_IMAGE=<image built from this change> ./hack/generate_vllm_arch_list.sh
 ```
 
-The script runs `list_supported_llm_archs.py` inside that kaito-base image.
-Without `BASE_IMAGE` it uses the image that `main` publishes for the current
-build inputs, which does not exist before the change merges. Commit the diff.
+The script runs `list_supported_llm_archs.py` inside that image. The default
+image does not exist before the change merges. Commit the diff.
 
 > Architectures dropped by the new vLLM (moved to `_PREVIOUSLY_SUPPORTED_MODELS`)
 > will disappear from the list. If any onboarded catalog model uses such an

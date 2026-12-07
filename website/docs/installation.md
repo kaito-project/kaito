@@ -41,7 +41,7 @@ Each nightly image is tagged with:
 - **`nightly-latest`** — always points to the most recent successful nightly build
 - **`<base_version>-<YYYYMMDD>`** — pinned to a specific build, e.g. `0.10.0-20260609`. The base version comes from the `main` branch's `Makefile` (`VERSION`) and the date is the UTC build date.
 
-The nightly build also points the `latest` tag of the `kaito-base` and `kaito-base-cpu` images in GHCR at the images of the same commit. A nightly controller must deploy these images, not the ones of the last release.
+The nightly build also points the `latest` tag of the `kaito-base` and `kaito-base-cpu` images in GHCR at the images of the same commit.
 
 To install the workspace controller using the latest nightly image:
 
@@ -64,8 +64,8 @@ helm upgrade --install kaito-workspace kaito/workspace \
   --take-ownership
 ```
 
-- Charts up to `0.13.0` do not have the three `base*` values, and a nightly controller exits at startup under them. Until the next release, clone the repository and install `./charts/kaito/workspace` from `main` in place of `kaito/workspace`.
-- Kubernetes pulls an image tagged `latest` every time a pod starts, so new pods get the newest nightly base image. Running Workspaces keep the image they started with until their pods restart.
+- Charts up to `0.13.0` lack the three `base*` values. Until the next release, install `./charts/kaito/workspace` from a checkout of `main` in place of `kaito/workspace`.
+- Running Workspaces keep their base image until their pods restart.
 </details>
 
 ### Verify KAITO Installation

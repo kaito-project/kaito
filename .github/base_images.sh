@@ -31,14 +31,15 @@
 #   publish   build and push those images. Run on main only.
 #   tag       point the tags in the arguments at the images of this commit.
 #             Run by the nightly build only.
-#   e2e       put the images for this commit into the E2E registry: copy the
-#             build from main when there is one, otherwise build with main's
-#             cache. Export the registry and tags for the Helm install of the
-#             Workspace controller.
+#   e2e       pick the images for this commit: the builds from main when both
+#             exist, otherwise build the missing ones into the E2E registry
+#             with main's cache and copy the other one there. Export the
+#             registry and tags for the Helm install of the Workspace
+#             controller.
 #
 # Environment:
 #   GHCR_REPO   GHCR repository prefix, such as ghcr.io/kaito-project/kaito.
-#   REGISTRY    (e2e) registry the cluster pulls from.
+#   REGISTRY    (e2e) registry of the run, for images that main lacks.
 #   VERSION     (e2e) tag to give the images in that registry.
 
 set -o errexit
@@ -146,38 +147,50 @@ copy_image() {
 
 resolve_e2e_images() {
     : "${REGISTRY:?}" "${VERSION:?}"
-    local name full_hash target source
+    local name missing registry base_tag cpu_tag
     local deps_changed=false base_built=false
 
     for name in ${IMAGES}; do
-        full_hash="$(hack/base-image-hash.sh "${name}" full)"
-        target="${REGISTRY}/kaito-${name}:${VERSION}"
-
         if ! image_exists "$(main_repo "${name}"):deps-$(hack/base-image-hash.sh "${name}" deps)"; then
             deps_changed=true
         fi
-
-        source="$(main_repo "${name}"):${full_hash}"
-        if image_exists "${source}"; then
-            echo "Reusing ${source} for kaito-${name}"
-            copy_image "${source}" "${target}"
-        else
-            echo "Building kaito-${name} (${full_hash})"
-            build_image "${name}" "" "${target}"
-            if [[ "${name}" == "base" ]]; then
-                base_built=true
-            fi
-        fi
     done
+
+    missing="$(missing_images)"
+    if [[ -z "${missing}" ]]; then
+        # GHCR is public, so the cluster pulls the builds from main directly.
+        echo "Using the base images that main published to ${GHCR_REPO}"
+        registry="${GHCR_REPO}"
+        base_tag="$(hack/base-image-hash.sh base full)"
+        cpu_tag="$(hack/base-image-hash.sh base-cpu full)"
+    else
+        # The chart takes one registry for both images, so both go into the
+        # registry of the run.
+        for name in ${IMAGES}; do
+            if grep -qx "${name}" <<<"${missing}"; then
+                echo "Building kaito-${name}"
+                build_image "${name}" "" "${REGISTRY}/kaito-${name}:${VERSION}"
+                if [[ "${name}" == "base" ]]; then
+                    base_built=true
+                fi
+            else
+                copy_image "$(main_repo "${name}"):$(hack/base-image-hash.sh "${name}" full)" \
+                    "${REGISTRY}/kaito-${name}:${VERSION}"
+            fi
+        done
+        registry="${REGISTRY}"
+        base_tag="${VERSION}"
+        cpu_tag="${VERSION}"
+    fi
 
     if [[ -n "${GITHUB_ENV:-}" ]]; then
         {
             echo "BASE_IMAGE_DEPS_CHANGED=${deps_changed}"
             echo "BASE_IMAGE_BUILT=${base_built}"
             # Read by the Makefile when it installs the Workspace chart.
-            echo "BASE_IMAGE_REGISTRY=${REGISTRY}"
-            echo "BASE_IMAGE_TAG=${VERSION}"
-            echo "BASE_CPU_IMAGE_TAG=${VERSION}"
+            echo "BASE_IMAGE_REGISTRY=${registry}"
+            echo "BASE_IMAGE_TAG=${base_tag}"
+            echo "BASE_CPU_IMAGE_TAG=${cpu_tag}"
         } >>"${GITHUB_ENV}"
     fi
 }

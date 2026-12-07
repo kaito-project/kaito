@@ -191,9 +191,9 @@ runs:
         fi
         oras version
 
-    # Copies the images that main published for this commit into the registry
-    # of the run, or builds them there, and exports the registry and tags that
-    # the Makefile passes to the Workspace chart.
+    # Picks the images that main published for this commit, or builds them into
+    # the registry of the run, and exports the registry and tags that the
+    # Makefile passes to the Workspace chart.
     - name: Resolve KAITO base images by content hash
       shell: bash
       env:

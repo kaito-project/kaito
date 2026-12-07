@@ -27,12 +27,13 @@ The Dockerfile directories are [`docker/presets/models/tfs/`](../docker/presets/
 | Image | Written by | Read by |
 | --- | --- | --- |
 | `ghcr.io/kaito-project/kaito/kaito-base:<full-hash>` | Builds on `main` only | E2E, development installs |
+| `ghcr.io/kaito-project/kaito/kaito-base:latest` | The nightly build, as a second tag on the `<full-hash>` image of its commit | Installs of a nightly controller |
 | `<test registry of the run>/kaito-base:<version of the run>` | Each E2E run | The cluster of that run |
 | `mcr.microsoft.com/aks/kaito/kaito-base:X.Y.Z` | The release pipeline | Released charts |
 
-`kaito-base-cpu` follows the same three forms. The release tag has no `v` prefix, matching the controller image.
+`kaito-base-cpu` follows the same forms. The release tag has no `v` prefix, matching the controller image.
 
-Only `main` writes to GHCR. A pull request reads from it and keeps what it builds in the test registry of its run, which is deleted with the run. Old hash-tagged images are not pruned yet.
+Only `main` and the nightly build, which runs on `main`, write to GHCR. A pull request reads from it and keeps what it builds in the test registry of its run, which is deleted with the run. Old hash-tagged images are not pruned yet.
 
 Tags published before this process, such as `kaito-base:0.7.1`, stay in MCR for the controllers that reference them.
 
@@ -52,12 +53,14 @@ Both images use the same registry. It is separate from `presetRegistryName` beca
 | --- | --- | --- |
 | Release chart `X.Y.Z` | The chart default, MCR | The chart default, `X.Y.Z` for both |
 | Workspace, MIG, and upgrade E2E | The registry of the run, which receives a copy of the images | The version of the run for both |
+| Nightly controller image | GHCR, set by the user | `latest` for both, set by the user |
 | `make az-patch-install-helm`, `make aws-patch-install-helm`, `make run-workspace`, and Tilt | GHCR | The `<full-hash>` of each image in the checkout |
 
 - A release needs no extra step: the chart `appVersion` is the release version, which is the tag the release publishes.
 - The `make` targets take the values from `BASE_IMAGE_REGISTRY`, `BASE_IMAGE_TAG`, and `BASE_CPU_IMAGE_TAG` in the [`Makefile`](../Makefile), and fail when a hash cannot be computed. Tilt takes them from `base_image_registry`, `base_image_tag`, and `base_cpu_image_tag` in `tilt-settings.yaml`. Set them to point an install at other images.
 - A checkout with runtime changes has a hash that `main` has not published. Build the image yourself and set the values to it.
-- The chart on `main` defaults to a release tag that is not published until the release. Install it with the three values set, as the development installs do. This includes an install of a nightly controller image.
+- The chart on `main` defaults to a release tag that is not published until the release. Install it with the three values set, as the development installs do.
+- The nightly build of the controller (`publish-controller-gh-nightly-images.yaml`) points `latest` at the base images of its commit, so an install of `workspace:nightly-latest` needs no checkout to find the matching base images. It fails when `main` has not published them yet, and `latest` then stays on the previous nightly. No image or dated tag is created per night: when the build inputs did not change, `latest` already points at that image. Kubernetes pulls a `latest` image on every pod start, which is why the tag is not named `nightly-latest`.
 - A controller whose environment lacks a tag, or any registry, exits at startup.
 - The preset regression and auto-upgrade workflows still point the controller at a test registry by adding `tag` and `registry` to an entry of `base_images.yaml` before they build it. A pinned entry is used as written.
 

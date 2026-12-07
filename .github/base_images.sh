@@ -23,11 +23,14 @@
 #   <GHCR_REPO>/kaito-<name>:<full-hash>         the image
 #   <GHCR_REPO>/kaito-<name>:deps-<deps-hash>    same image, by dependency hash
 #   <GHCR_REPO>/kaito-<name>:buildcache          build cache
+#   <GHCR_REPO>/kaito-<name>:latest              the image of the last nightly
 #
-# Usage: ./base_images.sh <command>
+# Usage: ./base_images.sh <command> [argument...]
 #
 #   missing   print the images that main has not published for this commit.
 #   publish   build and push those images. Run on main only.
+#   tag       point the tags in the arguments at the images of this commit.
+#             Run by the nightly build only.
 #   e2e       put the images for this commit into the E2E registry: copy the
 #             build from main when there is one, otherwise build with main's
 #             cache. Export the registry and tags for the Helm install of the
@@ -108,6 +111,25 @@ publish_images() {
     done
 }
 
+# Needs only docker, so that it runs where crane is not installed.
+tag_images() {
+    local name repo tag args
+    if [[ $# -eq 0 ]]; then
+        echo "Usage: $0 tag <tag>..." >&2
+        exit 1
+    fi
+    for name in ${IMAGES}; do
+        repo="$(main_repo "${name}")"
+        args=()
+        for tag in "$@"; do
+            args+=(--tag "${repo}:${tag}")
+        done
+        # Fails when main has not published the image of this commit.
+        docker buildx imagetools create "${args[@]}" \
+            "${repo}:$(hack/base-image-hash.sh "${name}" full)"
+    done
+}
+
 resolve_e2e_images() {
     : "${REGISTRY:?}" "${VERSION:?}"
     local name full_hash target source
@@ -151,9 +173,13 @@ resolve_e2e_images() {
 case "${1:-}" in
     missing) missing_images ;;
     publish) publish_images ;;
+    tag)
+        shift
+        tag_images "$@"
+        ;;
     e2e) resolve_e2e_images ;;
     *)
-        echo "Usage: $0 <missing|publish|e2e>" >&2
+        echo "Usage: $0 <missing|publish|tag|e2e>" >&2
         exit 1
         ;;
 esac

@@ -41,14 +41,16 @@ Each nightly image is tagged with:
 - **`nightly-latest`** — always points to the most recent successful nightly build
 - **`<base_version>-<YYYYMMDD>`** — pinned to a specific build, e.g. `0.10.0-20260609`. The base version comes from the `main` branch's `Makefile` (`VERSION`) and the date is the UTC build date.
 
-To install the workspace controller using the latest nightly image, use the chart from a checkout of `main`. A nightly controller deploys the base images that `main` publishes to GHCR, which are tagged with a hash of their build inputs:
+The nightly build also points the `latest` tag of the `kaito-base` and `kaito-base-cpu` images in GHCR at the images of the same commit. A nightly controller must deploy these images, not the ones of the last release.
+
+To install the workspace controller using the latest nightly image:
 
 ```bash
 export CLUSTER_NAME=kaito
 
-git clone https://github.com/kaito-project/kaito.git
-cd kaito
-helm upgrade --install kaito-workspace ./charts/kaito/workspace \
+helm repo add kaito https://kaito-project.github.io/kaito/charts/kaito
+helm repo update
+helm upgrade --install kaito-workspace kaito/workspace \
   --namespace kaito-workspace \
   --create-namespace \
   --set clusterName="$CLUSTER_NAME" \
@@ -56,11 +58,14 @@ helm upgrade --install kaito-workspace ./charts/kaito/workspace \
   --set image.tag=nightly-latest \
   --set image.pullPolicy=Always \
   --set baseImageRegistry=ghcr.io/kaito-project/kaito \
-  --set baseImageTag="$(hack/base-image-hash.sh base)" \
-  --set baseCPUImageTag="$(hack/base-image-hash.sh base-cpu)" \
+  --set baseImageTag=latest \
+  --set baseCPUImageTag=latest \
   --wait \
   --take-ownership
 ```
+
+- Charts up to `0.13.0` do not have the three `base*` values, and a nightly controller exits at startup under them. Until the next release, clone the repository and install `./charts/kaito/workspace` from `main` in place of `kaito/workspace`.
+- Kubernetes pulls an image tagged `latest` every time a pod starts, so new pods get the newest nightly base image. Running Workspaces keep the image they started with until their pods restart.
 </details>
 
 ### Verify KAITO Installation

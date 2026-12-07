@@ -4,13 +4,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
+# Manual only until the release pipeline publishes the base images under the
+# release version; see docs/preset-image-building-process.md.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - pkg/catalog/base_images.yaml
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish kaito-base and kaito-base-cpu under: the KAITO release version, X.Y.Z"
+        required: true
+        type: string
 
 env:
     GO_VERSION: "1.26.11"
@@ -22,48 +24,7 @@ permissions:
   packages: write
 
 jobs:
-  determine-base-images:
-    runs-on: ubuntu-latest
-    environment: preset-env
-    outputs:
-      matrix: ${{ steps.affected_base_images.outputs.matrix }}
-      is_matrix_empty: ${{ steps.check_matrix_empty.outputs.is_empty }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        with:
-          submodules: true
-          fetch-depth: 0
-
-      - name: Download crane
-        run: |
-          if ! command -v crane &> /dev/null; then
-            wget -q https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_x86_64.tar.gz -O /tmp/crane.tar.gz
-            tar -xzf /tmp/crane.tar.gz -C /tmp crane
-            chmod +x /tmp/crane
-            sudo mv /tmp/crane /usr/local/bin/crane
-          fi
-
-      - name: Determine Missing Base Images
-        id: affected_base_images
-        run: python3 .github/determine_missing_base_images.py
-
-      - name: Print Missing Base Images
-        run: |
-          echo "Output from affected_base_images: ${{ steps.affected_base_images.outputs.matrix }}"
-
-      - name: Check if Matrix is Empty
-        id: check_matrix_empty
-        run: |
-          if [ "${{ steps.affected_base_images.outputs.matrix }}" == "[]" ] || [ -z "${{ steps.affected_base_images.outputs.matrix }}" ]; then
-            echo "is_empty=true" >> $GITHUB_OUTPUT
-          else
-            echo "is_empty=false" >> $GITHUB_OUTPUT
-          fi
-
   build-base-images:
-    needs: determine-base-images
-    if: needs.determine-base-images.outputs.is_matrix_empty == 'false'
     runs-on:
       - self-hosted
       - 1ES.Pool=1es-aks-kaito-agent-pool-ubuntu
@@ -72,7 +33,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ${{fromJson(needs.determine-base-images.outputs.matrix)}}
+        image:
+          - name: base
+          - name: base-cpu
       max-parallel: 10
     steps:
       - name: Checkout
@@ -80,6 +43,21 @@ jobs:
         with:
           submodules: true
           fetch-depth: 0
+
+      # A published tag is immutable: released charts reference it.
+      - name: Check that the tag is not published yet
+        env:
+          IMAGE: mcr.microsoft.com/aks/kaito/kaito-${{ matrix.image.name }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "${TAG}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::tag '${TAG}' is not a version of the form X.Y.Z"
+            exit 1
+          fi
+          if docker buildx imagetools inspect "${IMAGE}:${TAG}" > /dev/null 2>&1; then
+            echo "::error::${IMAGE}:${TAG} is already published"
+            exit 1
+          fi
 
       - name: Ensure Python is Installed
         run: |
@@ -98,7 +76,7 @@ jobs:
           weights_dir: ${{ env.WEIGHTS_DIR }}
           branch_name: ${{ env.BRANCH_NAME }}
           image_name: unlisted/aks/kaito/kaito-${{ matrix.image.name }}
-          image_tag: ${{ matrix.image.tag }}
+          image_tag: ${{ inputs.tag }}
           acr_name: ${{ secrets.PROD_1ES_ACR_USERNAME }}
           acr_username: ${{ secrets.PROD_1ES_ACR_USERNAME }}
           acr_password: ${{ secrets.PROD_1ES_ACR_PASSWORD }}

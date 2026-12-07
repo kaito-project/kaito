@@ -24,10 +24,10 @@ import (
 
 	"github.com/kaito-project/kaito/api/v1beta1"
 	iaccel "github.com/kaito-project/kaito/internal/accelerator"
+	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/internal/manifests"
 	"github.com/kaito-project/kaito/internal/manifests/builder"
 	"github.com/kaito-project/kaito/pkg/accelerator"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 )
 
@@ -189,7 +189,7 @@ func injectLMCacheSidecar(spec *corev1.PodSpec, mainContainerName, tensorParalle
 	}}}
 	spec.InitContainers = append(spec.InitContainers, corev1.Container{
 		Name:          lmCacheSidecarName,
-		Image:         GetBaseImageName(catalog.MustGet("base")),
+		Image:         GetBaseImageName(image.BaseImage("base")),
 		Command:       []string{"python3", "/workspace/vllm/lmcache_server.py"},
 		Args:          args,
 		RestartPolicy: &restartAlways,

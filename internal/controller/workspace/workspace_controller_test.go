@@ -49,6 +49,7 @@ import (
 	"github.com/kaito-project/kaito/api/v1beta1"
 	"github.com/kaito-project/kaito/internal/estimator/nodesestimator"
 	"github.com/kaito-project/kaito/internal/featuregates"
+	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/internal/inference"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming/registry"
@@ -57,7 +58,6 @@ import (
 	"github.com/kaito-project/kaito/internal/k8s/resources"
 	byoprovisioner "github.com/kaito-project/kaito/internal/nodeprovision/byo-provisioner"
 	"github.com/kaito-project/kaito/internal/testutil"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	"github.com/kaito-project/kaito/pkg/consts"
 	"github.com/kaito-project/kaito/pkg/estimator"
 )
@@ -1986,7 +1986,8 @@ func TestSetWorkspaceCondition(t *testing.T) {
 
 func TestShouldUpgradeBaseImage(t *testing.T) {
 	t.Setenv("PRESET_REGISTRY_NAME", "mcr.microsoft.com/aks/kaito")
-	baseTag, err := inference.GetBaseImageTag(catalog.MustGet("base"))
+	t.Setenv(image.BaseImageTagEnv, "0.0.9")
+	baseTag, err := inference.GetBaseImageTag(image.BaseImage("base"))
 	require.NoError(t, err)
 	baseImage := "mcr.microsoft.com/aks/kaito/kaito-base:" + baseTag
 	tests := []struct {
@@ -2215,7 +2216,7 @@ func TestShouldUpgradeBaseImage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := shouldUpgradeBaseImage(tt.ws, tt.existing, tt.desired, catalog.MustGet("base"))
+			got := shouldUpgradeBaseImage(tt.ws, tt.existing, tt.desired, image.BaseImage("base"))
 			assert.Equal(t, tt.expect, got)
 		})
 	}

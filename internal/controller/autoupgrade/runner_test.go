@@ -31,9 +31,9 @@ import (
 
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
+	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/internal/inference"
 	"github.com/kaito-project/kaito/internal/inferenceset"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 )
 
@@ -56,11 +56,14 @@ func newFakeClient(objs ...client.Object) client.Client {
 		Build()
 }
 
-// setTestRegistry configures PRESET_REGISTRY_NAME and returns the GPU base image.
+// setTestRegistry configures the registry and tag of the base images and
+// returns the GPU base image.
 func setTestRegistry(t *testing.T) string {
 	t.Helper()
 	t.Setenv("PRESET_REGISTRY_NAME", "mcr.microsoft.com/aks/kaito")
-	return inference.GetBaseImageName(catalog.MustGet("base"))
+	t.Setenv(image.BaseImageTagEnv, "0.0.1")
+	t.Setenv(image.BaseCPUImageTagEnv, "0.0.1")
+	return inference.GetBaseImageName(image.BaseImage("base"))
 }
 
 func makeInferenceSet(name, namespace string, enabled bool, window *kaitov1beta1.MaintenanceWindow) *kaitov1beta1.InferenceSet {
@@ -692,7 +695,7 @@ func TestReconcileInferenceSet_AllUpToDate_CPUPresetUsesRuntimeAwareDesiredImage
 
 func TestReconcileInferenceSet_WaitsForUpgrading(t *testing.T) {
 	setTestRegistry(t)
-	desiredTag, err := inference.GetBaseImageTag(catalog.MustGet("base"))
+	desiredTag, err := inference.GetBaseImageTag(image.BaseImage("base"))
 	require.NoError(t, err)
 	const (
 		ns     = "default"
@@ -725,7 +728,7 @@ func TestReconcileInferenceSet_WaitsForUpgrading(t *testing.T) {
 
 func TestReconcileInferenceSet_MarkSuccessOnDriftTransition(t *testing.T) {
 	desiredImage := setTestRegistry(t)
-	desiredTag, err := inference.GetBaseImageTag(catalog.MustGet("base"))
+	desiredTag, err := inference.GetBaseImageTag(image.BaseImage("base"))
 	require.NoError(t, err)
 	const (
 		ns     = "default"
@@ -968,7 +971,7 @@ func TestReconcileInferenceSet_CPURuntimeUpgradeVersion(t *testing.T) {
 	catalogTag, err := inference.GetBaseImageTag(catalogBaseImage)
 	require.NoError(t, err)
 
-	gpuTag, err := inference.GetBaseImageTag(catalog.MustGet("base"))
+	gpuTag, err := inference.GetBaseImageTag(image.BaseImage("base"))
 	require.NoError(t, err)
 	for _, tags := range []struct {
 		name   string
@@ -1078,7 +1081,7 @@ func TestReconcileInferenceSet_InvalidBaseImageMetadataFailsClosed(t *testing.T)
 				ss := makeStatefulSet(ws.Name, ws.Namespace, "registry.example/kaito-base:old")
 				cl := newFakeClient(is, ws, ss)
 				r := &AutoUpgradeRunner{Client: cl, resolveBaseImage: func(context.Context, *kaitov1beta1.Workspace) (pkgmodel.Metadata, error) {
-					baseImage := catalog.MustGet("base")
+					baseImage := image.BaseImage("base")
 					baseImage.Tag = tag
 					return baseImage, nil
 				}}

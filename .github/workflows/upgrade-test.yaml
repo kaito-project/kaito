@@ -25,6 +25,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read # Log in to GHCR for the base images
 
     steps:
       - name: Harden Runner
@@ -98,6 +99,10 @@ jobs:
           # Update the Helm values with our built image
           yq -i '(.image.repository) = "'"${REGISTRY}"'/workspace"' ./charts/kaito/workspace/values.yaml
           yq -i '(.image.tag) = "test"' ./charts/kaito/workspace/values.yaml
+          # The base images that e2e-base-setup resolved.
+          yq -i '(.baseImageRegistry) = strenv(BASE_IMAGE_REGISTRY)' ./charts/kaito/workspace/values.yaml
+          yq -i '(.baseImageTag) = strenv(BASE_IMAGE_TAG)' ./charts/kaito/workspace/values.yaml
+          yq -i '(.baseCPUImageTag) = strenv(BASE_CPU_IMAGE_TAG)' ./charts/kaito/workspace/values.yaml
 
           # Upgrade the chart
           helm upgrade kaito-workspace ./charts/kaito/workspace --namespace kaito-workspace --take-ownership
@@ -126,6 +131,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read # Log in to GHCR for the base images
 
     steps:
       - name: Harden Runner
@@ -288,6 +294,10 @@ jobs:
           # Update the Helm values with our built image
           yq -i '(.image.repository) = "'"${REGISTRY}"'/workspace"' ./charts/kaito/workspace/values.yaml
           yq -i '(.image.tag) = "test"' ./charts/kaito/workspace/values.yaml
+          # The base images that e2e-base-setup resolved.
+          yq -i '(.baseImageRegistry) = strenv(BASE_IMAGE_REGISTRY)' ./charts/kaito/workspace/values.yaml
+          yq -i '(.baseImageTag) = strenv(BASE_IMAGE_TAG)' ./charts/kaito/workspace/values.yaml
+          yq -i '(.baseCPUImageTag) = strenv(BASE_CPU_IMAGE_TAG)' ./charts/kaito/workspace/values.yaml
 
           # Upgrade the chart
           helm upgrade kaito-workspace ./charts/kaito/workspace \

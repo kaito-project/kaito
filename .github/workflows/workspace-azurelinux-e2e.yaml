@@ -39,7 +39,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      packages: write
+      packages: read # Log in to GHCR for the base images
     uses: ./.github/workflows/e2e-workflow.yaml
     with:
       git_sha: ${{ inputs.git_sha != '' && inputs.git_sha || github.sha }}

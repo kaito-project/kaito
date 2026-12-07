@@ -20,8 +20,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/kaito-project/kaito/api/v1beta1"
+	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/pkg/accelerator"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 )
 
@@ -57,7 +57,7 @@ func (Driver) InferenceBaseImage(runtime pkgmodel.RuntimeName) (pkgmodel.Metadat
 	if runtime != pkgmodel.RuntimeNameVLLM {
 		return pkgmodel.Metadata{}, errors.New("CPU preset inference supports only vllm")
 	}
-	return catalog.MustGet("base-cpu"), nil
+	return image.BaseImage("base-cpu"), nil
 }
 
 // ExclusiveNodeLabels keeps CPU inference pods on separate nodes, since no

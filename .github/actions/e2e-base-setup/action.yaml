@@ -31,14 +31,6 @@ inputs:
     description: "Kubernetes version"
     required: false
     default: "1.35"
-  build_kaito_base_image:
-    description: "Whether to build kaito base image"
-    required: false
-    default: "false"
-  reuse_kaito_base_image:
-    description: "Resolve the base images by the content hash of their build inputs: reuse a build from GHCR, or build and save one. Overrides build_kaito_base_image."
-    required: false
-    default: "false"
   skip_helm_install:
     description: "Skip Helm installation of KAITO charts"
     required: false
@@ -199,45 +191,31 @@ runs:
         fi
         oras version
 
+    # Picks the images that main published for this commit, or builds them into
+    # the registry of the run, and exports the registry and tags that the
+    # Makefile passes to the Workspace chart.
     - name: Resolve KAITO base images by content hash
       shell: bash
-      if: ${{ inputs.reuse_kaito_base_image == 'true' }}
-      run: |
-        # Fork and Dependabot pull requests get a read-only token, so they cannot save builds.
-        echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin ||
-          echo "::warning::GHCR login failed; continuing anonymously"
-        make docker-buildx
-        GHCR_REPO="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
-        BASE_IMAGE_SAVE_LIST="$RUNNER_TEMP/base-images-to-save"
-        : > "$BASE_IMAGE_SAVE_LIST"
-        echo "BASE_IMAGE_SAVE_LIST=$BASE_IMAGE_SAVE_LIST" >> "$GITHUB_ENV"
-        export GHCR_REPO BASE_IMAGE_SAVE_LIST
-        .github/base_images.sh e2e
       env:
+        CRANE_VERSION: "v0.20.2"
+        GHCR_USER: ${{ github.actor }}
         GHCR_TOKEN: ${{ github.token }}
-        GHCR_PUSH: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
-
-    - name: build KAITO base images
-      shell: bash
-      if: ${{ inputs.reuse_kaito_base_image != 'true' && inputs.build_kaito_base_image == 'true' }}
       run: |
-        docker buildx build \
-          --builder img-builder \
-          --build-arg VERSION=$VERSION \
-          --build-arg MODEL_TYPE=text-generation \
-          --output type=image,name=$REGISTRY/kaito-base:$VERSION,push=true,compression=zstd \
-          -f ./docker/presets/models/tfs/Dockerfile .
-
-        docker buildx build \
-          --builder img-builder \
-          --platform linux/amd64 \
-          --build-arg VERSION=$VERSION \
-          --output type=image,name=$REGISTRY/kaito-base-cpu:$VERSION,push=true,compression=zstd \
-          -f ./docker/presets/models/cpu/Dockerfile .
+        if ! command -v crane &> /dev/null; then
+          wget -q "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" -O /tmp/crane.tar.gz
+          tar -xzf /tmp/crane.tar.gz -C /tmp crane
+          sudo mv /tmp/crane /usr/local/bin/crane
+        fi
+        make docker-buildx
+        # A self-hosted runner can hold a GHCR login whose token has expired,
+        # which makes GHCR deny every request. Replace it.
+        echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+        export GHCR_REPO="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+        .github/base_images.sh e2e
 
     - name: Verify vLLM arch list is up-to-date
       shell: bash
-      if: ${{ (inputs.reuse_kaito_base_image != 'true' && inputs.build_kaito_base_image == 'true') || env.BASE_IMAGE_BUILT == 'true' }}
+      if: ${{ env.BASE_IMAGE_BUILT == 'true' }}
       run: |
         echo "Extracting supported vLLM architectures from newly built base image..."
         EXPECTED=$(docker run --rm \
@@ -264,32 +242,6 @@ runs:
         fi
 
         echo "vllm_model_arch_list.txt is up to date."
-
-    # After the arch list check, so that a later run cannot reuse an unverified image.
-    - name: Save built base images to GHCR
-      shell: bash
-      if: ${{ inputs.reuse_kaito_base_image == 'true' }}
-      run: |
-        while read -r source destination; do
-          crane copy "$source" "$destination" ||
-            echo "::warning::could not save $destination; later runs will rebuild it"
-        done < "$BASE_IMAGE_SAVE_LIST"
-
-    - name: Configure base image metadata
-      shell: bash
-      if: ${{ inputs.reuse_kaito_base_image != 'true' }}
-      run: |
-        python3 .github/determine_missing_base_images.py | jq -c '.[]' | while read -r image; do
-          export IMAGE_NAME=$(echo "$image" | jq -r '.name')
-
-          # Override base image properties for testing purposes.
-          # The updated base_images.yaml will be read by the Workspace controller via
-          # go:embed in pkg/catalog/metadata.go.
-          yq '(.images[] | select(.name == strenv(IMAGE_NAME)) | .registry) = "${{ env.REGISTRY }}"' -i pkg/catalog/base_images.yaml
-          yq '(.images[] | select(.name == strenv(IMAGE_NAME)) | .tag) = "${{ env.VERSION }}"' -i pkg/catalog/base_images.yaml
-        done
-
-        cat pkg/catalog/base_images.yaml
 
     - name: build KAITO image
       if: ${{ inputs.isRelease == 'false' }}

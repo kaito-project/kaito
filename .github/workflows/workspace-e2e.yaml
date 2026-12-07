@@ -40,8 +40,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      packages: write
       statuses: write
+      packages: read # Log in to GHCR for the base images
     uses: ./.github/workflows/e2e-workflow.yaml
     with:
       pull_request_number: ${{ github.event.pull_request.number }}

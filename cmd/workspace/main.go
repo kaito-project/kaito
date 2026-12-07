@@ -56,6 +56,8 @@ import (
 	"github.com/kaito-project/kaito/internal/controller/multiroleinference"
 	"github.com/kaito-project/kaito/internal/controller/workspace"
 	"github.com/kaito-project/kaito/internal/featuregates"
+	"github.com/kaito-project/kaito/internal/image"
+	"github.com/kaito-project/kaito/internal/inference"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming/registry"
 	"github.com/kaito-project/kaito/internal/k8s/k8sclient"
@@ -156,6 +158,15 @@ func main() {
 		os.Exit(0)
 	}
 	klog.Info("version: ", version.VersionInfo())
+
+	// A controller that cannot name its base images cannot deploy a workload.
+	for _, name := range image.BaseImageNames() {
+		if _, err := inference.GetBaseImageTag(image.BaseImage(name)); err != nil {
+			klog.ErrorS(err, "cannot resolve the base image; the Helm chart sets its registry and tag on the controller",
+				"image", name, "registryEnv", image.BaseImageRegistryEnv, "tagEnv", image.TagEnv(name))
+			os.Exit(1)
+		}
+	}
 
 	downloadResources, err := download.ResolveDownloadJobResources(
 		modelMirrorDownloadCPU,

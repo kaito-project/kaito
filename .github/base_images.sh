@@ -130,6 +130,20 @@ tag_images() {
     done
 }
 
+# Uploads of the large layers sometimes fail midway. A retry skips the layers
+# that are already in the target registry.
+copy_image() {
+    local attempt
+    for attempt in 1 2 3; do
+        if crane copy "$1" "$2"; then
+            return 0
+        fi
+        echo "::warning::copy of $1 failed (attempt ${attempt} of 3)" >&2
+        sleep 10
+    done
+    return 1
+}
+
 resolve_e2e_images() {
     : "${REGISTRY:?}" "${VERSION:?}"
     local name full_hash target source
@@ -146,7 +160,7 @@ resolve_e2e_images() {
         source="$(main_repo "${name}"):${full_hash}"
         if image_exists "${source}"; then
             echo "Reusing ${source} for kaito-${name}"
-            crane copy "${source}" "${target}"
+            copy_image "${source}" "${target}"
         else
             echo "Building kaito-${name} (${full_hash})"
             build_image "${name}" "" "${target}"

@@ -89,7 +89,7 @@ karpenterProviders:
 nvidiaDevicePlugin:
   enabled: true
   daemonsetName: "nvidia-device-plugin-daemonset"
-  image: "mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin:v0.20.2-3"
+  image: "mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin:v0.20.2-4"
   imagePullPolicy: "IfNotPresent"
 
 # Spot instance support for Azure GPU node pools.
@@ -149,7 +149,7 @@ flux2:
 gpu-feature-discovery:
   image:
     repository: mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin
-    tag: v0.20.2-3
+    tag: v0.20.2-4
   affinity:
     nodeAffinity: {}
   nfd:

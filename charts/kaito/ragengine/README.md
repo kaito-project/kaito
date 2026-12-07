@@ -93,6 +93,7 @@ With persistent storage configured, vector indexes are automatically saved durin
 | logging.level                | string | `"error"`                                    | Log level for the RAGEngine controller and webhook            |
 | nodeSelector                 | object | `{}`                                         | Node selector for pod assignment                              |
 | podAnnotations               | object | `{}`                                         | Pod annotations                                               |
+| podTemplateLabels            | object | `{}`                                         | Extra labels added to the controller pod                      |
 | podSecurityContext.runAsNonRoot | bool | `true`                                       | Run container as non-root user                                |
 | presetRagRegistryName        | string | `"mcr.microsoft.com/aks/kaito"`              | Registry for preset RAG service images                        |
 | podSecurityContext.seccompProfile.type | string | `"RuntimeDefault"`                    | Seccomp profile for the controller pod. Required by the `restricted` Pod Security Standard |

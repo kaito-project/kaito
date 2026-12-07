@@ -32,6 +32,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read # Log in to GHCR for the base images
 
     env:
       TEST_SUITE: ${{ inputs.node_provisioner }}

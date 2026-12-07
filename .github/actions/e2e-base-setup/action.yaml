@@ -198,6 +198,8 @@ runs:
       shell: bash
       env:
         CRANE_VERSION: "v0.20.2"
+        GHCR_USER: ${{ github.actor }}
+        GHCR_TOKEN: ${{ github.token }}
       run: |
         if ! command -v crane &> /dev/null; then
           wget -q "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" -O /tmp/crane.tar.gz
@@ -205,6 +207,9 @@ runs:
           sudo mv /tmp/crane /usr/local/bin/crane
         fi
         make docker-buildx
+        # A self-hosted runner can hold a GHCR login whose token has expired,
+        # which makes GHCR deny every request. Replace it.
+        echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
         export GHCR_REPO="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
         .github/base_images.sh e2e
 

@@ -142,6 +142,13 @@ const (
 	// vllmWSL2EnablePinMemoryEnvName enables pinned memory when vLLM detects WSL2.
 	vllmWSL2EnablePinMemoryEnvName = "VLLM_WSL2_ENABLE_PIN_MEMORY"
 
+	// ompNumThreadsEnvName caps torch's OpenMP threads. vLLM switches to one
+	// thread after loading and keeps an explicit value.
+	ompNumThreadsEnvName = "OMP_NUM_THREADS"
+
+	// runaiStreamerLoadFormat is vLLM's --load-format for the Run:ai Model Streamer.
+	runaiStreamerLoadFormat = "runai_streamer"
+
 	// expectedAdaptersEnvName lists the declared adapter names, comma-separated,
 	// for inference_api.py.
 	expectedAdaptersEnvName = "KAITO_EXPECTED_ADAPTERS"
@@ -290,7 +297,7 @@ func GeneratePresetInference(ctx context.Context, workspaceObj *v1beta1.Workspac
 			return nil, fmt.Errorf("failed to resolve streaming config: %w", err)
 		}
 		streamingModelPath = streamingCfg.ModelPath
-		streamingLoadFormat = "runai_streamer"
+		streamingLoadFormat = runaiStreamerLoadFormat
 	}
 
 	// Node-image weights: when the workspace opts in via the kaito.sh/use-local-weights
@@ -908,6 +915,17 @@ func buildMainContainerEnv(runtimeName pkgmodel.RuntimeName, inferenceParam *pkg
 			Name:  vllmWSL2EnablePinMemoryEnvName,
 			Value: "1",
 		})
+		// During a Run:ai streamer load, vLLM's default of one OpenMP thread per
+		// CPU leaves idle threads spinning between per-tensor copies, starving other
+		// processes.
+		// CPU-only inference computes on these threads, so it keeps vLLM's default.
+		if inferenceParam.VLLM.ModelRunParams["load-format"] == runaiStreamerLoadFormat &&
+			iaccel.For(gpuConfig).Type() != accelerator.TypeCPU {
+			env = append(env, corev1.EnvVar{
+				Name:  ompNumThreadsEnvName,
+				Value: "1",
+			})
+		}
 		for _, arch := range inferenceParam.Architectures {
 			if arch == "DeepseekV41ForCausalLM" {
 				// V4.1 Flash cold starts load a 475 GiB checkpoint, offload the

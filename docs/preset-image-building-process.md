@@ -2,7 +2,7 @@
 
 This document describes how KAITO builds, tests, and publishes its shared inference runtime images, `kaito-base` (GPU) and `kaito-base-cpu`.
 
-> **Status:** this is the target process. It is being rolled out in the steps listed under [Rollout](#rollout). Until a step lands, the behavior it replaces is described under [Previous process](#previous-process).
+> **Status:** all steps listed under [Rollout](#rollout) are in place. [Previous process](#previous-process) describes what they replaced.
 
 ## Principles
 
@@ -95,18 +95,12 @@ On every merge to `main`, `.github/workflows/publish-runtime-ghcr-image.yaml` co
 
 Every KAITO release, including patch releases and release candidates, publishes both base images under the release version, even when the runtime is unchanged from the previous release.
 
-```mermaid
-graph TD
-  A[Release tag vX.Y.Z] --> B[Build kaito-base and kaito-base-cpu in the 1ES pool]
-  B --> C[Publish X.Y.Z to MCR]
-  C --> D{Both tags exist in MCR?}
-  D -->|Yes| E[Publish Workspace controller and chart]
-  D -->|No| F[Stop the release]
-```
-
-- Release images are rebuilt from the tagged source, not promoted from GHCR. A rebuild can pick up newer OS packages than the pull request build, so each release candidate runs the full E2E suite against its own images. This starts with step 3 of the rollout.
-- The controller and chart are not published until both base image tags exist in MCR.
+- `.github/workflows/release.yaml` calls `.github/workflows/publish-runtime-mcr-image.yaml`, which builds both images from the release tag and pushes them. The controller and chart are published in parallel and do not wait for the images. A failed build fails the release run; MCR serves a pushed image some minutes later.
+- A published tag is never replaced. A rerun skips an image that is already in the release registry. To retry a failed build, start `publish-runtime-mcr-image.yaml` from the release tag; it refuses any other ref.
+- Release images are rebuilt, not promoted from GHCR, so they can pick up newer OS packages than the build on `main`. No E2E run tests them automatically: test a release candidate before the final release.
 - A fix that only affects the base image, such as a CVE fix, ships in a KAITO patch release.
+
+MCR does not serve the `kaito-base-cpu` repository yet. The image is built and pushed, but a release chart points at a `kaito-base-cpu` tag that cannot be pulled. Until MCR serves it, a CPU Workspace needs `baseImageRegistry` and `baseCPUImageTag` set to an image that exists.
 
 ### Effect on running workloads
 
@@ -137,7 +131,7 @@ Auto-upgrade compares the image tag. Because the chart sets a new tag on every r
 | --- | --- | --- |
 | 1 | Hash script, GHCR reuse, and registry cache in E2E | Building both images from scratch whenever the tag is missing from MCR |
 | 2 | Tags set at install time through the `baseImageTag` and `baseCPUImageTag` chart values, generated `runtimeVersion` and ConfigMap, `tag` removed from `base_images.yaml` | Hand-edited tag and tag history |
-| 3 | Release pipeline publishes `X.Y.Z` and gates the controller publish | Publishing by hand with `publish-runtime-mcr-image.yaml` |
+| 3 | Release pipeline publishes `X.Y.Z` | Publishing by hand with `publish-runtime-mcr-image.yaml` |
 
 Steps 2 and 3 ship in the same KAITO release, so that the release chart points at a tag that the release publishes.
 

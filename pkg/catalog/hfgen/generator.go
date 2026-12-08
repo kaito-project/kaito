@@ -500,6 +500,10 @@ var (
 		// TP8 x PP2). At 0.92 under 2 GiB is left free and the engine dies under
 		// load; 0.90 is only enough together with FULL_DECODE_ONLY below.
 		{modelName: "glm-5.3", gpuModel: nvidia.GPUModelH100}: "0.90",
+		// Validated on 2x H100 NVL 94 GB with vLLM 0.32.0.
+		// TODO: vLLM 0.34 uses all GPU memory by default, which makes
+		// gpu-memory-utilization unnecessary.
+		{modelName: "deepseek-v4-flash-0731", gpuModel: nvidia.GPUModelH100}: "0.95",
 	}
 
 	// cudagraphModeByModelAndGPU overrides vLLM's default graph mode for known
@@ -508,7 +512,7 @@ var (
 	cudagraphModeByModelAndGPU = map[modelGPUKey]string{
 		{modelName: "nvidia-nemotron-nano-9b-v2", gpuModel: nvidia.GPUModelA10}:     "FULL_DECODE_ONLY",
 		{modelName: "nvidia-nemotron-3-nano-4b-bf16", gpuModel: nvidia.GPUModelA10}: "FULL_DECODE_ONLY",
-		{modelName: "deepseek-v4-flash-0731"}:                                       "NONE",
+		{modelName: "deepseek-v4-flash-0731"}:                                       "FULL_DECODE_ONLY",
 		{modelName: "deepseek-v4.1-flash-1017", gpuModel: nvidia.GPUModelH100}:      "FULL_DECODE_ONLY",
 		// With mixed prefill/decode batches running eagerly, GLM-5.3's FlashMLA
 		// sparse decode scratch fits at 0.90 utilization; with piecewise graphs

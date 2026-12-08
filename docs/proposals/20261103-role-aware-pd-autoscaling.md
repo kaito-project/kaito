@@ -78,11 +78,13 @@ The diagram shows reconciliation and control flow. Resource ownership remains **
 
 ## MultiRoleInference Configuration
 
+The following complete examples are alternative inputs for the **same intended child resources**. They use the same MRI name, model, selector, role topology, SKU and effective scaling policies. Both managed roles omit `replicas`; the proposed mode-aware admission must preserve nil. Metrics, thresholds, bounds and model/SKU are illustrative, not defaults; omitted tuning settings use the same scaler defaults.
+
+**Proposal only:** these examples are adjacent for comparison, not two simultaneously supported inputs. This documentation-only PR does not implement either input design or generate/verify resources in a cluster.
+
 ### Option #1: Top-Level Role Policy
 
-Keep configuration in MRI metadata with `scaledobject.kaito.sh/auto-provision: "true"` as the global opt-in gate and `scaledobject.kaito.sh/roles` as the per-role policies, without adding a role annotations spec field. This design is mutually exclusive with Option #2, not a fallback or override. The role-policy annotation value is a strict YAML/JSON map directly keyed by existing role types; there is no redundant inner `roles` envelope. The gate must be `"true"` with a nonempty, valid role map to select managed intent, and only listed roles are managed. The gate alone never enables all roles; unlisted roles retain their explicitly selected fixed/external mode or legacy fixed default. The MRI controller reads the gate; it does not make MRI a ScaledObject target.
-
-The complete MRI example below uses the same model, role topology and effective scaling policies as Option #2, without adding `spec.roles[].annotations`. Both roles omit `replicas`: the proposed mode-aware admission must preserve nil for these explicitly managed roles. Metrics, thresholds, bounds and model/SKU are illustrative, not defaults. This is a proposed configuration, not autoscaling functionality implemented by this documentation-only PR.
+Put the global opt-in gate and per-role policies in MRI `metadata.annotations`; no new role annotations field is required.
 
 ```yaml
 apiVersion: kaito.sh/v1alpha1
@@ -121,23 +123,9 @@ spec:
     instanceType: Standard_NC24ads_A100_v4
 ```
 
-Validate duplicate/unknown roles and fields strictly. Allow `min-replicas`, `max-replicas`, `metrics`, and the same optional tuning keys as Option #2; `metrics` is a nested list here, while other values are strings. Reuse the same positive bounds, single-gauge scope, thresholds, and replica-mode conflicts. Serialize the validated list into the child's `scaledobject.kaito.sh/metrics` annotation and prefix the other settings. The top-level gate plus a valid role entry, rather than a role-level `auto-provision` key, selects managed intent for admission/defaulting. Reject a missing/false gate with nonempty policies as dangling scaler settings, and reject a true gate with a missing/empty role map. Removing one entry while retaining others requires an explicit fixed/external handoff for that role. To disable the gate, remove the role-policy annotation (or leave an empty map), remove the gate or set it to `"false"`, and explicitly select fixed/external mode for every previously managed role in the same MRI update; ordered cleanup must complete before a replacement writer starts. Invalid configuration is never treated as disablement.
-
-#### Backward Compatibility
-
-Reusing the existing gate name does not change its meaning on a standalone InferenceSet or require existing users to adopt a role map:
-
-- **Existing standalone InferenceSets:** retain the existing `scaledobject.kaito.sh/auto-provision`, `min-replicas`, `max-replicas`, `metrics` and optional tuning annotations on InferenceSet metadata. They do not require `scaledobject.kaito.sh/roles`, an MRI parent, or a new configuration format. Scope the gate-plus-role-map validation to the new MRI input; do not impose its stricter policy rules on legacy standalone configurations.
-- **Existing MRI fixed configurations:** with no role policy and no true gate, preserve explicit role replica counts and the legacy default of one for newly created roles with omitted replicas. Adding this proposal must not silently enable autoscaling or reinterpret omission as external management. Preserve already-persisted nil/external ownership through the baseline-aware migration described below rather than overwriting it with one.
-- **New MRI managed configurations:** require both the true gate and a valid, nonempty role map. Only listed roles are managed; an omitted role retains its selected fixed/external mode or legacy default. A bare true gate is not a request to broadcast one shared policy to all roles. This MRI-only validation does not invalidate the same gate on an existing standalone InferenceSet.
-- **Unchanged child contract:** translate each listed role's policy into the existing `scaledobject.kaito.sh/*` annotations on that child's InferenceSet metadata, including `auto-provision: "true"`. Do not forward the top-level role map or its global gate to Workspaces/pods. The scaler continues consuming its existing annotation format; it does not need a second MRI-policy parser.
-- **Explicit migration:** to opt an existing fixed role into management, add the gate and role entry and remove that role's explicit `replicas` in the same MRI update. Do not silently discard user counts. Reversing this change must follow the ordered fixed/external writer handoff above. Deploy the required schema/defaulting, validation, projection and MRI-child scaler support before enabling policies; this documentation-only PR does not itself provide that compatibility implementation.
-
 ### Option #2: Role-Level Annotations
 
-Add an optional `annotations map[string]string` to each `spec.roles[]` entry. It configures the child InferenceSet identified by role `type`, never array position. Reuse the [scaler annotation and metric schema](https://github.com/kaito-project/keda-kaito-scaler#multi-metric-example) rather than introducing a second autoscaling policy format. This reuses the configuration vocabulary, not a claim that the scaler already supports MRI children: current auto-provisioning skips them.
-
-The proposed example uses one native gauge per role. Metrics, thresholds, bounds, and model/SKU are illustrative, not defaults; optional tuning settings are omitted to use scaler defaults. Omitted `replicas` must remain nil through admission for these managed roles.
+Put each role's scaler annotations directly in the proposed `spec.roles[].annotations` field.
 
 ```yaml
 apiVersion: kaito.sh/v1alpha1
@@ -186,11 +174,54 @@ spec:
 | Additional role metadata | Autoscaling policy only | May also carry ordinary role-scoped child annotations subject to reserved-key/ownership rules |
 | Downstream autoscaling | Normalized child metadata → ScaledObject → KEDA/HPA | The same normalized child metadata → ScaledObject → KEDA/HPA |
 
-**At the InferenceSet layer, the two options have no autoscaling-behavior difference for equivalent policies.** Both examples produce prefill min/max **1/8** with waiting-request up/down thresholds **8/1**, and decode min/max **2/16** with running-request thresholds **24/4**. Both project `scaledobject.kaito.sh/auto-provision: "true"`, the same canonical bounds and equivalent serialized `metrics` lists. Normalize metric serialization/defaults before comparing desired state to avoid patch loops.
+**For the fields shown in these two examples, the generated InferenceSets and ScaledObjects are intended to have identical main configuration fields—not merely similar autoscaling behavior.** With the same controller/scaler versions, namespace and default settings, either input must normalize into the same child workload configuration and scaler policy:
 
-The scaler consumes only the child's normalized `metadata.annotations`; it does not parse the parent MRI or branch on the chosen option. The generated ScaledObject, metric collection, HPA replica ownership and drain behavior are the same. Option #2's unrelated role metadata and controller-owned bookkeeping are outside this equivalence. The input parser/schema, admission and MRI event detection remain different upstream.
+| Downstream field / policy | Prefill: Option #1 = Option #2 | Decode: Option #1 = Option #2 |
+| --- | --- | --- |
+| InferenceSet `metadata.name` | `phi-4-mini-prefill` | `phi-4-mini-decode` |
+| InferenceSet model in `spec.template.inference` | `microsoft/Phi-4-mini-instruct` | `microsoft/Phi-4-mini-instruct` |
+| InferenceSet `spec.template.resource.instanceType` | `Standard_NC24ads_A100_v4` | `Standard_NC24ads_A100_v4` |
+| InferenceSet selector / template labels | `apps: phi-4-mini` plus the same MRI-parent and prefill-role labels | `apps: phi-4-mini` plus the same MRI-parent and decode-role labels |
+| Child `scaledobject.kaito.sh/auto-provision` | `"true"` | `"true"` |
+| Child `scaledobject.kaito.sh/min-replicas` / `max-replicas` | `"1"` / `"8"` | `"2"` / `"16"` |
+| Child normalized `scaledobject.kaito.sh/metrics` | `vllm:num_requests_waiting`, `gauge`, up/down **8/1** | `vllm:num_requests_running`, `gauge`, up/down **24/4** |
+| ScaledObject `spec.scaleTargetRef` | `kaito.sh/v1beta1`, `InferenceSet`, `phi-4-mini-prefill` | `kaito.sh/v1beta1`, `InferenceSet`, `phi-4-mini-decode` |
+| ScaledObject `spec.minReplicaCount` / `maxReplicaCount` | **1 / 8** | **2 / 16** |
+| ScaledObject generated triggers / scaling behavior | Same normalized prefill policy and scaler defaults | Same normalized decode policy and scaler defaults |
+
+There is one ScaledObject per child InferenceSet, not one targeting the parent MRI. The metric names and `upthreshold`/`downthreshold` above are **scaler policy inputs**, not native top-level ScaledObject spec fields. The scaler determines the concrete trigger encoding and HPA behavior; this table does not invent a separate generated manifest or new KEDA fields.
+
+Both options project scaler keys onto **child InferenceSet `metadata.annotations` only**. Option #1's `scaledobject.kaito.sh/roles` document is parsed and split by role; it is **not copied verbatim to the child** or forwarded into Workspace/pod templates. Its gate becomes the same child `auto-provision: "true"` annotation as Option #2. Normalize metric serialization/defaults before comparing desired state so equivalent policies do not produce formatting-only patch loops.
+
+The scaler consumes only the child's normalized `metadata.annotations`; it does not parse the parent MRI or branch on the chosen option. Thus the examples have the same ScaledObject target, bounds, effective trigger policy and scaling behavior. Managed MRI role replicas remain nil, while KEDA/HPA owns the child's steady-state `/scale` value; both options use the same child initialization/defaulting rules. This is not a promise that independently running instances will have the same instantaneous replica count under different workloads.
+
+This equivalence covers the main configuration fields illustrated above, not byte-identical complete API objects: UID, resourceVersion, timestamps, status, controller bookkeeping and Option #2's optional unrelated role metadata are outside its scope. The latter is not present in either example. **The equivalence is a proposed implementation contract, not an observed output or a runtime test result from this documentation-only PR.** Input parsing/schema, admission and MRI event detection remain different upstream; downstream metric collection, HPA replica ownership and drain behavior must not depend on the input option.
 
 The implementation must select one input design and reject the other managed input, not merge them or define precedence. Moving between designs requires explicit migration, not a live fallback. **Option #1 avoids only the new role annotations field; it does not avoid the shared replica-defaulting, status/drain CRD, admission or controller changes below.**
+
+### Input Details and Backward Compatibility
+
+The examples above are kept adjacent; their input-specific validation and compatibility requirements follow here.
+
+#### Option #1 Input Rules
+
+Keep configuration in MRI metadata with `scaledobject.kaito.sh/auto-provision: "true"` as the global opt-in gate and `scaledobject.kaito.sh/roles` as the per-role policies, without adding a role annotations spec field. This design is mutually exclusive with Option #2, not a fallback or override. The role-policy annotation value is a strict YAML/JSON map directly keyed by existing role types; there is no redundant inner `roles` envelope. The gate must be `"true"` with a nonempty, valid role map to select managed intent, and only listed roles are managed. The gate alone never enables all roles; unlisted roles retain their explicitly selected fixed/external mode or legacy fixed default. The MRI controller reads the gate; it does not make MRI a ScaledObject target.
+
+Validate duplicate/unknown roles and fields strictly. Allow `min-replicas`, `max-replicas`, `metrics`, and the same optional tuning keys as Option #2; `metrics` is a nested list here, while other values are strings. Reuse the same positive bounds, single-gauge scope, thresholds, and replica-mode conflicts. Serialize the validated list into the child's `scaledobject.kaito.sh/metrics` annotation and prefix the other settings. The top-level gate plus a valid role entry, rather than a role-level `auto-provision` key, selects managed intent for admission/defaulting. Reject a missing/false gate with nonempty policies as dangling scaler settings, and reject a true gate with a missing/empty role map. Removing one entry while retaining others requires an explicit fixed/external handoff for that role. To disable the gate, remove the role-policy annotation (or leave an empty map), remove the gate or set it to `"false"`, and explicitly select fixed/external mode for every previously managed role in the same MRI update; ordered cleanup must complete before a replacement writer starts. Invalid configuration is never treated as disablement.
+
+#### Backward Compatibility
+
+Reusing the existing gate name does not change its meaning on a standalone InferenceSet or require existing users to adopt a role map:
+
+- **Existing standalone InferenceSets:** retain the existing `scaledobject.kaito.sh/auto-provision`, `min-replicas`, `max-replicas`, `metrics` and optional tuning annotations on InferenceSet metadata. They do not require `scaledobject.kaito.sh/roles`, an MRI parent, or a new configuration format. Scope the gate-plus-role-map validation to the new MRI input; do not impose its stricter policy rules on legacy standalone configurations.
+- **Existing MRI fixed configurations:** with no role policy and no true gate, preserve explicit role replica counts and the legacy default of one for newly created roles with omitted replicas. Adding this proposal must not silently enable autoscaling or reinterpret omission as external management. Preserve already-persisted nil/external ownership through the baseline-aware migration described below rather than overwriting it with one.
+- **New MRI managed configurations:** require both the true gate and a valid, nonempty role map. Only listed roles are managed; an omitted role retains its selected fixed/external mode or legacy default. A bare true gate is not a request to broadcast one shared policy to all roles. This MRI-only validation does not invalidate the same gate on an existing standalone InferenceSet.
+- **Unchanged child contract:** translate each listed role's policy into the existing `scaledobject.kaito.sh/*` annotations on that child's InferenceSet metadata, including `auto-provision: "true"`. Do not forward the top-level role map or its global gate to Workspaces/pods. The scaler continues consuming its existing annotation format; it does not need a second MRI-policy parser.
+- **Explicit migration:** to opt an existing fixed role into management, add the gate and role entry and remove that role's explicit `replicas` in the same MRI update. Do not silently discard user counts. Reversing this change must follow the ordered fixed/external writer handoff above. Deploy the required schema/defaulting, validation, projection and MRI-child scaler support before enabling policies; this documentation-only PR does not itself provide that compatibility implementation.
+
+#### Option #2 Input Rules
+
+Add an optional `annotations map[string]string` to each `spec.roles[]` entry. It configures the child InferenceSet identified by role `type`, never array position. Reuse the [scaler annotation and metric schema](https://github.com/kaito-project/keda-kaito-scaler#multi-metric-example) rather than introducing a second autoscaling policy format. This reuses the configuration vocabulary, not a claim that the scaler already supports MRI children: current auto-provisioning skips them.
 
 ### Configuration Validation
 
@@ -358,7 +389,7 @@ KAITO already creates role-specific InferenceSets with `/scale` and skips replic
 | **2. Scaling integration** | **keda-kaito-scaler** | Admit opted-in MRI children through controller predicates; reuse/extend annotation-change, in-place ScaledObject update and removal reconciliation with owned-object drift/restart recovery; extend cleanup for ordered writer release and require fresh, complete metric coverage. Current averaging skips failed Services, treats partially missing metrics as zero, and clamps negative averages. | TODO |
 | | **kaito + keda-kaito-scaler** | Wire and verify role-specific engine endpoints, metric identity, and Workspace-level aggregation. | TODO |
 | **3. Safe scale-down** | **kaito**, plus router/engine/connector integration | Add `InferenceSet.status.drain` to both served versions and regenerate both CRD manifests; implement persisted candidate selection, routing exclusion, drain acknowledgment, and deletion rechecks. Keep managed-role downscale disabled until this contract is available. | TODO |
-| **4. Validation** | **kaito + keda-kaito-scaler** | Test the selected input parser (and role-map round-trips/deepcopy for Option #2); for Option #1, cover true plus valid/nonempty policies, missing/false gate with nonempty policies, true gate alone/empty map, invalid gate values, unlisted-role isolation, and metadata-only gate disablement with explicit fixed/external handoff and owned scaler cleanup. Test key normalization/conflicts, strict metric parsing, projection isolation/stale removal, metadata-only MRI/child updates, in-place bounds/threshold/tuning changes, field removal/default normalization, partial failures/restarts and current-policy status, and persisted replica modes through base/Helm schemas; test new status round-trips through served API versions, single-writer handoffs, restart cleanup, and no downscale on missing/partial/stale metrics. Exercise drain timeout/restart, scale-up cancellation, and rolling upgrades under active requests/KV transfers. Preserve fixed/standalone behavior; compare client latency/errors and GPU cost with fixed capacity. | TODO |
+| **4. Validation** | **kaito + keda-kaito-scaler** | Use the adjacent examples as equivalence fixtures for the documented normalized child workload fields, canonical scaler annotations and ScaledObject spec under the same versions/defaults; exclude runtime identity/status and unrelated bookkeeping. This does not require supporting both inputs in production. Test the selected input parser (and role-map round-trips/deepcopy for Option #2); for Option #1, cover true plus valid/nonempty policies, missing/false gate with nonempty policies, true gate alone/empty map, invalid gate values, unlisted-role isolation, and metadata-only gate disablement with explicit fixed/external handoff and owned scaler cleanup. Test key normalization/conflicts, strict metric parsing, projection isolation/stale removal, metadata-only MRI/child updates, in-place bounds/threshold/tuning changes, field removal/default normalization, partial failures/restarts and current-policy status, and persisted replica modes through base/Helm schemas; test new status round-trips through served API versions, single-writer handoffs, restart cleanup, and no downscale on missing/partial/stale metrics. Exercise drain timeout/restart, scale-up cancellation, and rolling upgrades under active requests/KV transfers. Preserve fixed/standalone behavior; compare client latency/errors and GPU cost with fixed capacity. | TODO |
 
 ## References
 

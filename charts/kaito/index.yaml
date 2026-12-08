@@ -38,9 +38,9 @@ entries:
   ragengine:
   - apiVersion: v2
     appVersion: 0.13.1
-    created: "2026-12-08T04:49:47.928902829Z"
+    created: "2026-12-08T05:16:43.923343613Z"
     description: A Helm chart to install AI Toolchain Operator RAGEngine
-    digest: 8b127c2ebd34e7693fa65965b2940b1eb749df9d304876d16806d29cea237df3
+    digest: a7b7f64e1de3670ed362e28a9bb4561820e705b38836c46e784678c7946f4cbe
     home: https://github.com/kaito-project/kaito
     maintainers:
     - email: vrgf2003@gmail.com
@@ -1771,4 +1771,4 @@ entries:
     urls:
     - https://kaito-project.github.io/kaito/charts/kaito/workspace-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-08T04:53:06.107517809Z"
+generated: "2026-12-08T05:16:43.922567354Z"

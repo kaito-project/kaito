@@ -48,13 +48,17 @@ func newReadyCache() *unstructured.Unstructured {
 }
 
 func newCache(name string) *unstructured.Unstructured {
+	return newCacheInNamespace(name, defaultCacheNamespace)
+}
+
+func newCacheInNamespace(name, namespace string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "storage.azure.com/v1",
 			"kind":       "Cache",
 			"metadata": map[string]interface{}{
 				"name":      name,
-				"namespace": defaultCacheNamespace,
+				"namespace": namespace,
 			},
 			"status": map[string]interface{}{
 				"conditions": []interface{}{
@@ -651,6 +655,49 @@ func TestIsReady_WithReadyCache(t *testing.T) {
 	}
 	if !ready {
 		t.Errorf("expected ready, got not ready: %s", reason)
+	}
+}
+
+func TestIsReady_AutoDiscoversManagedCacheNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cacheName string
+		cache     *unstructured.Unstructured
+	}{
+		{
+			name:  "default cache name",
+			cache: newCacheInNamespace(defaultCacheName, "kube-system"),
+		},
+		{
+			name:      "explicit cache name",
+			cacheName: "team-cache",
+			cache:     newCacheInNamespace("team-cache", "kube-system"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newFakeProvider(tc.cache)
+
+			available, err := p.IsAvailable(context.Background(), tc.cacheName)
+			if err != nil {
+				t.Fatalf("unexpected availability error: %v", err)
+			}
+			if !available {
+				t.Fatal("expected Cache in kube-system to be available")
+			}
+
+			ready, reason, err := p.IsReady(context.Background(), tc.cacheName)
+			if err != nil {
+				t.Fatalf("unexpected readiness error: %v", err)
+			}
+			if !ready {
+				t.Fatalf("expected Cache in kube-system to be ready, got %q", reason)
+			}
+
+			want := tc.cache.GetName() + "-discovery.kube-system.svc.cluster.local"
+			if got := p.resolveDiscoveryEndpoint(tc.cacheName); got != want {
+				t.Fatalf("discovery endpoint: got %q, want %q", got, want)
+			}
+		})
 	}
 }
 

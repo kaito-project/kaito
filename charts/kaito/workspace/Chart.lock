@@ -1,0 +1,18 @@
+dependencies:
+- name: flux2
+  repository: https://fluxcd-community.github.io/helm-charts
+  version: 2.19.1
+- name: gpu-feature-discovery
+  repository: https://nvidia.github.io/k8s-device-plugin
+  version: 0.20.1
+- name: local-csi-driver
+  repository: oci://localcsidriver.azurecr.io/acstor/charts
+  version: 0.4.4
+- name: dacs
+  repository: ""
+  version: 0.1.0-pr189.71faac8
+- name: productionstack
+  repository: oci://mcr.microsoft.com/aks/kaito/helm
+  version: 0.5.4
+digest: sha256:c6e2fe2a2c2a629994362726f90da1091a4596662ef496f3c903fd3274d49fb1
+generated: "2026-12-08T12:23:21.5228116+05:30"

@@ -198,97 +198,81 @@ func parseDiscoveryEndpoint(endpoint string) (string, string, bool) {
 	return name, ns, true
 }
 
-// IsAvailable checks if the DACS Cache CRD is installed in the cluster.
-// If cacheName is provided, checks that specific CR exists; otherwise tries
-// the default cache name, then falls back to single-CR auto-detection.
-func (p *Provider) IsAvailable(ctx context.Context, cacheName string) (bool, error) {
-	ns := p.cacheNamespace()
-	if cacheName != "" {
-		_, err := p.client.Resource(cacheGVR).Namespace(ns).Get(ctx, cacheName, metav1.GetOptions{})
-		if err != nil {
-			if errors.IsNotFound(err) {
-				return false, nil
-			}
-			return false, fmt.Errorf("checking DACS cache %q: %w", cacheName, err)
-		}
-		return true, nil
+// findCache resolves a Cache CR. With an explicit discovery endpoint, lookup is
+// scoped to the endpoint namespace. Without one, it checks the historical
+// dacs-cache-system default first, then discovers the Cache cluster-wide so a
+// Helm-managed Cache in another namespace (for example kube-system) is found.
+func (p *Provider) findCache(ctx context.Context, cacheName string) (*unstructured.Unstructured, error) {
+	lookupName := cacheName
+	if lookupName == "" {
+		lookupName = p.cacheName()
 	}
 
-	// Try default cache name first.
-	defName := p.cacheName()
-	_, err := p.client.Resource(cacheGVR).Namespace(ns).Get(ctx, defName, metav1.GetOptions{})
+	cacheObj, err := p.client.Resource(cacheGVR).Namespace(p.cacheNamespace()).Get(ctx, lookupName, metav1.GetOptions{})
 	if err == nil {
-		return true, nil
+		return cacheObj, nil
 	}
 	if !errors.IsNotFound(err) {
-		return false, fmt.Errorf("checking DACS cache %q: %w", defName, err)
+		return nil, fmt.Errorf("checking DACS cache %q: %w", lookupName, err)
+	}
+	if p.config.DiscoveryEndpoint != "" {
+		return nil, nil
 	}
 
-	// Default not found — list to see what exists.
-	caches, err := p.client.Resource(cacheGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+	caches, err := p.client.Resource(cacheGVR).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return false, nil
+			return nil, nil
 		}
-		return false, fmt.Errorf("checking DACS CRD availability: %w", err)
+		return nil, fmt.Errorf("checking DACS CRD availability: %w", err)
 	}
 
-	switch len(caches.Items) {
-	case 0:
-		return false, nil
-	case 1:
-		return true, nil
-	default:
-		return false, fmt.Errorf("multiple DACS cache clusters found (%d) but no default %q; "+
-			"specify cacheName in the cache attachment parameters",
-			len(caches.Items), defName)
+	matching := make([]unstructured.Unstructured, 0, 1)
+	for i := range caches.Items {
+		if caches.Items[i].GetName() == lookupName {
+			matching = append(matching, caches.Items[i])
+		}
 	}
+	if len(matching) == 1 {
+		return &matching[0], nil
+	}
+	if len(matching) > 1 {
+		return nil, fmt.Errorf("multiple DACS cache clusters named %q found across namespaces; configure discoveryEndpoint", lookupName)
+	}
+
+	if cacheName == "" && len(caches.Items) == 1 {
+		return &caches.Items[0], nil
+	}
+	if cacheName == "" && len(caches.Items) > 1 {
+		return nil, fmt.Errorf("multiple DACS cache clusters found (%d) but no default %q; "+
+			"specify cacheName in the cache attachment parameters or configure discoveryEndpoint",
+			len(caches.Items), lookupName)
+	}
+	return nil, nil
 }
 
-// IsReady checks cache readiness. If cacheName is provided, checks that specific
-// CR. Otherwise tries the default cache name; if absent, auto-detects a single CR.
-// Returns error if multiple CRs exist without a default or explicit cacheName.
+// IsAvailable checks whether the requested DACS Cache is installed in the cluster.
+func (p *Provider) IsAvailable(ctx context.Context, cacheName string) (bool, error) {
+	cacheObj, err := p.findCache(ctx, cacheName)
+	return cacheObj != nil, err
+}
+
+// IsReady reports cache readiness and returns an error when lookup is ambiguous.
 func (p *Provider) IsReady(ctx context.Context, cacheName string) (bool, string, error) {
-	ns := p.cacheNamespace()
-	if cacheName != "" {
-		cacheObj, err := p.client.Resource(cacheGVR).Namespace(ns).Get(ctx, cacheName, metav1.GetOptions{})
-		if err != nil {
-			return false, "", fmt.Errorf("getting DACS cache %q: %w", cacheName, err)
-		}
-		ready, reason := checkCacheReady(cacheObj)
-		return ready, reason, nil
-	}
-
-	// Try default cache name first.
-	defName := p.cacheName()
-	cacheObj, err := p.client.Resource(cacheGVR).Namespace(ns).Get(ctx, defName, metav1.GetOptions{})
-	if err == nil {
-		p.cacheObj = cacheObj
-		ready, reason := checkCacheReady(cacheObj)
-		return ready, reason, nil
-	}
-	if !errors.IsNotFound(err) {
-		return false, "", fmt.Errorf("getting DACS cache %q: %w", defName, err)
-	}
-
-	// Default not found — list to auto-detect.
-	caches, err := p.client.Resource(cacheGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+	cacheObj, err := p.findCache(ctx, cacheName)
 	if err != nil {
-		return false, "", fmt.Errorf("listing DACS caches: %w", err)
+		return false, "", err
+	}
+	if cacheObj == nil {
+		if cacheName != "" {
+			return false, "", fmt.Errorf("getting DACS cache %q: %w", cacheName, errors.NewNotFound(cacheGVR.GroupResource(), cacheName))
+		}
+		return false, "no DACS Cache CR found", nil
 	}
 
-	switch len(caches.Items) {
-	case 0:
-		return false, "no DACS Cache CR found", nil
-	case 1:
-		p.cacheObj = &caches.Items[0]
-		ready, reason := checkCacheReady(p.cacheObj)
-		return ready, reason, nil
-	default:
-		return false, "", fmt.Errorf("multiple DACS cache clusters found (%d) but no default %q; "+
-			"specify cacheName in the cache attachment parameters",
-			len(caches.Items), defName)
-	}
+	p.cacheObj = cacheObj
+	ready, reason := checkCacheReady(cacheObj)
+	return ready, reason, nil
 }
 
 // EventObject returns the Cache CR for Kubernetes event emission.
@@ -429,13 +413,16 @@ func (p *Provider) resolveDiscoveryEndpoint(cacheName string) string {
 	}
 
 	ns := p.cacheNamespace()
+	if p.cacheObj != nil {
+		ns = p.cacheObj.GetNamespace()
+	}
 
 	// Use the cacheName supplied by the attachment.
 	if cacheName != "" {
 		return fmt.Sprintf("%s-discovery.%s.svc.cluster.local", cacheName, ns)
 	}
 
-	// Fall back to the default cacheObj discovered by IsReady.
+	// Fall back to the Cache discovered by IsReady.
 	if p.cacheObj != nil {
 		return fmt.Sprintf("%s-discovery.%s.svc.cluster.local", p.cacheObj.GetName(), ns)
 	}

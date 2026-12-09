@@ -618,10 +618,10 @@ func GetDesiredInferenceBaseImage(ctx context.Context, ws *v1beta1.Workspace) (p
 }
 
 // GetBaseRuntimeVersion returns the inference engine version baked into the base
-// image for the given runtime, sourced from the base model metadata. It returns
+// image for the given runtime, sourced from the selected base image metadata. It returns
 // an empty string when the runtime is unrecognized or the version is not set.
-func GetBaseRuntimeVersion(runtimeName pkgmodel.RuntimeName) string {
-	rv := catalog.MustGet("base").RuntimeVersion
+func GetBaseRuntimeVersion(runtimeName pkgmodel.RuntimeName, baseImage pkgmodel.Metadata) string {
+	rv := baseImage.RuntimeVersion
 	switch runtimeName {
 	case pkgmodel.RuntimeNameVLLM:
 		return rv.VLLM

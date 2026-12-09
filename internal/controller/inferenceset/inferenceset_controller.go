@@ -540,6 +540,18 @@ func (c *InferenceSetReconciler) addOrUpdateInferenceSet(ctx context.Context, iO
 	totalTPM, readyReplicas, benchmarkedReplicas, hasBenchmarkTPMResult := aggregateBenchmarkResults(wsList.Items)
 
 	benchmarkApplicable := kaitov1beta1.ShouldRunInferenceSetBenchmark(ctx, iObj)
+	var runtimeConfig map[string]string
+	if benchmarkApplicable && hasBenchmarkTPMResult {
+		baseImage, err := inference.GetDesiredInferenceBaseImage(ctx, desiredWorkspace)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("selecting benchmark runtime image: %w", err)
+		}
+		var presetName string
+		if desiredWorkspace.Inference != nil && desiredWorkspace.Inference.Preset != nil {
+			presetName = string(desiredWorkspace.Inference.Preset.Name)
+		}
+		runtimeConfig = workspacecontroller.RuntimeMetadataConfig(kaitov1beta1.GetWorkspaceRuntimeName(desiredWorkspace), presetName, baseImage)
+	}
 
 	// update the replicas in the status
 	if err = resources.UpdateStatusWithRetry(ctx, c.Client, client.ObjectKey{Name: iObj.Name, Namespace: iObj.Namespace}, func(obj *kaitov1beta1.InferenceSet) error {
@@ -549,11 +561,6 @@ func (c *InferenceSetReconciler) addOrUpdateInferenceSet(ctx context.Context, iO
 		status.MaxModelLen = workspacecontroller.AggregateMaxModelLen(wsList.Items)
 		// set selector for HPA/VPA
 		status.Selector = fmt.Sprintf("%s=%s", kaitov1beta1.WorkspaceCreatedByInferenceSetLabel, iObj.Name)
-		runtimeName := kaitov1beta1.GetInferenceSetRuntimeName(iObj)
-		var presetName string
-		if iObj.Spec.Template.Inference.Preset != nil {
-			presetName = string(iObj.Spec.Template.Inference.Preset.Name)
-		}
 
 		if benchmarkApplicable {
 			if hasBenchmarkTPMResult {
@@ -567,7 +574,7 @@ func (c *InferenceSetReconciler) addOrUpdateInferenceSet(ctx context.Context, iO
 					Description: workspacecontroller.BenchmarkDesc,
 					Value:       strconv.FormatFloat(totalTPM, 'f', 2, 64),
 					Unit:        workspacecontroller.BenchmarkMetricUnit,
-					Config:      workspacecontroller.RuntimeMetadataConfig(runtimeName, presetName),
+					Config:      runtimeConfig,
 				}
 			} else {
 				// No ready replica has a TPM result — clear the TPM key so the profile

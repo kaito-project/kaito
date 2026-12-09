@@ -13,23 +13,39 @@ see-also:
 
 # Role-Aware Autoscaling for Prefill/Decode Inference
 
-## Summary
+## Goal and Scope
 
-Scale prefill and decode independently through their child `InferenceSet` resources. Users configure role policies on `MultiRoleInference` (MRI); KAITO projects them to child metadata; the optional `keda-kaito-scaler` reconciles one `ScaledObject` per managed role, and KEDA's HPA owns that child's replicas.
+Scale prefill and decode independently because their workloads and capacity requirements differ. Users configure each role on `MultiRoleInference` (MRI), while KAITO and KEDA manage the corresponding child resources.
 
-**Review decision:** choose one of the two input formats below. Both produce the same downstream policy; they are alternatives, not simultaneous configuration paths. One replica means one **Workspace**, potentially spanning multiple GPUs/nodes.
+One replica is one **Workspace**, which may span multiple GPUs/nodes. This design supports positive replica bounds and one native gauge per role. Scale-to-zero, node scaling and additional scaling signals are out of scope.
 
-**Documentation-only proposal:** neither MRI input/projection path is implemented here. The scaler currently skips MRI children. The integration requires admission, controller and safe-drain work before use.
+## Design Overview
 
-**Scope:** positive replica bounds and one native gauge per role. No scale-to-zero, node scaling, router-backlog triggers, predictive ratios, or multi-metric/KV-cache/latency scaling in this phase.
+```text
+MultiRoleInference: per-role policy
+  ├─ Prefill InferenceSet → ScaledObject → HPA → prefill replicas
+  └─ Decode InferenceSet  → ScaledObject → HPA → decode replicas
+```
+
+| Component | Responsibility |
+| --- | --- |
+| MRI controller | Validate role policy and continuously project it to child InferenceSet annotations. |
+| `keda-kaito-scaler` | Read child annotations and reconcile one ScaledObject per opted-in role. |
+| KEDA / HPA | Configure autoscaling and write the child InferenceSet's `/scale`. |
+| InferenceSet controller | Create/remove Workspaces and coordinate safe scale-down with the serving layer. |
+| Router / Endpoint Picker | Route requests and stop new assignments to a draining Workspace; never write replica counts. |
+
+**Only one component may write a role's replicas.** Fixed roles remain MRI-controlled; autoscaled roles omit `replicas` and give control to the HPA. Existing externally managed roles retain explicit external intent (`scaledobject.kaito.sh/external-roles`), rather than treating a missing policy as permission for another writer. Changing ownership requires the old writer to release control first.
+
+Both configuration options below lead to this same architecture. Select **one** as the supported input; do not combine them or rely on precedence rules.
 
 ## Configuration Options
 
-The examples intentionally use identical workloads and effective policies. Bounds, thresholds, model and SKU are illustrative, not defaults. Managed roles omit `replicas`; the proposed admission must preserve nil.
+The examples use the same workload and effective scaling policy. Values are illustrative, not defaults; managed roles deliberately omit `replicas`.
 
 ### Option #1: Top-Level Role Policy
 
-Keep policy in MRI metadata; no new role annotations field. The global gate opts in only roles listed in the policy map, never all roles implicitly.
+Store a role-keyed policy in MRI annotations. The top-level gate enables only roles listed in the map, not all roles implicitly. This needs no new role annotations field, but requires a dedicated parser.
 
 ```yaml
 apiVersion: kaito.sh/v1alpha1
@@ -70,7 +86,7 @@ spec:
 
 ### Option #2: Role-Level Annotations
 
-Add optional `spec.roles[].annotations` and reuse the scaler's annotation names and string encodings.
+Add optional `spec.roles[].annotations` and reuse the scaler's existing keys. This keeps policy next to each role, but requires an API/CRD schema addition.
 
 ```yaml
 apiVersion: kaito.sh/v1alpha1
@@ -108,131 +124,40 @@ spec:
           downthreshold: 4
 ```
 
-### Trade-Offs and Equivalent Output
+### Common Output
 
-| | Option #1 | Option #2 |
-| --- | --- | --- |
-| API cost | No new role annotations field; strict embedded-policy parser required | New role map, deepcopy and base/Helm schema updates |
-| Policy encoding | Role-keyed YAML/JSON; nested metric list | Existing scaler keys; serialized metric-list string |
-| Change detection | Watch both metadata annotations; generation alone is insufficient | Spec edits increment generation; child drift and external intent still require metadata watches |
-| Other role metadata | Scaling policy only | Ordinary child annotations allowed subject to ownership/reserved-key rules |
+Both options produce the same workload configuration and effective scaling policy:
 
-Both normalize into **child InferenceSet `metadata.annotations` only**, never Workspace/pod annotations or templates. Option #1 prefixes settings with `scaledobject.kaito.sh/`, serializes metrics and adds the child's opt-in gate; it does not copy the raw role map or broadcast the parent gate.
+| Child InferenceSet / ScaledObject target | Workspace bounds | Gauge | Up / down thresholds |
+| --- | --- | --- | --- |
+| `phi-4-mini-prefill` | 1–8 | `vllm:num_requests_waiting` | 8 / 1 |
+| `phi-4-mini-decode` | 2–16 | `vllm:num_requests_running` | 24 / 4 |
 
-| Common output | Prefill | Decode |
-| --- | --- | --- |
-| Child name / ScaledObject target | `phi-4-mini-prefill` | `phi-4-mini-decode` |
-| Min / max Workspaces | 1 / 8 | 2 / 16 |
-| Gauge | `vllm:num_requests_waiting` | `vllm:num_requests_running` |
-| Up / down thresholds | 8 / 1 | 24 / 4 |
+MRI normalizes either input into existing `scaledobject.kaito.sh/*` keys on **child InferenceSet metadata only**, not Workspace/pod annotations. The scaler consumes that common format; it does not parse MRI policy. Option #1 converts the role map into each child's own opt-in, bounds and serialized metrics; it never copies the raw map or broadcasts the parent gate.
 
-The model, SKU, selectors/role labels, canonical child annotations, ScaledObject target (`kaito.sh/v1beta1`, `InferenceSet`), bounds and effective trigger/behavior defaults must match across examples. Thresholds are scaler policy inputs, not invented ScaledObject fields. The scaler reads only normalized child annotations; it needs no MRI-policy parser.
+## Key Behaviors
 
-This is intended configuration equivalence, not a runtime test or a promise of byte-identical objects or instantaneous replica counts. UID, timestamps, status and bookkeeping are excluded. Select one input before implementation, reject the other managed input, and require explicit migration rather than precedence/fallback. **Option #1 still needs the shared admission, replica-defaulting and status/drain changes.**
+### Policy Updates and Ownership
 
-## Validation and Replica Ownership
+Policy changes must propagate continuously, not only when children are created. For example, changing prefill's maximum from 8 to 12 updates its child annotation, ScaledObject and HPA without affecting decode or resetting replicas.
 
-Validate the complete MRI before projection; malformed input must neither partially update children nor count as disablement.
+Watch metadata-only changes as well as spec changes. Reconcile owned resources in place, remove stale managed settings, preserve unrelated metadata, and report pending/degraded status when the latest policy has not converged. Do not adopt or delete manually managed autoscalers. Disabling autoscaling requires an explicit fixed/external ownership handoff and cleanup of the owned ScaledObject/HPA before the replacement writer starts.
 
-- **Option #1:** require gate exactly `"true"` with a nonempty role map. Reject duplicate/unknown roles or fields, a true gate without policies, and nonempty policies with a false/missing gate. Map values use strings except the nested `metrics` list. Unlisted roles retain fixed/external ownership; disabling management requires an explicit handoff in the same MRI update.
-- **Option #2:** use an annotation `map[string]string` on each role; match roles by type, not array position. Validate Kubernetes annotation keys, input/resulting metadata size and reserved keys; reject collisions with other owners or replica writers.
-- **Managed policy:** accept only exact `"true"`/`"false"` gate values. Management requires `auto-provision: "true"`, nil role replicas, int32 bounds `1 <= min-replicas <= max-replicas`, and one gauge with finite thresholds `0 <= downthreshold < upthreshold`. Explicit replicas or external intent conflict with managed intent; other scaler settings without true opt-in are invalid.
-- **Metrics:** strictly parse the existing YAML/JSON list schema; reject duplicate/unknown fields. Require a valid name and `type: gauge`; optional `source` is only `modelpod`, and `aggregation` only `service-avg`. Reject arbitrary endpoints, histograms, activation settings and extra metrics.
-- **Allowed scaler keys:** `auto-provision`, `metrics`, `min-replicas`, `max-replicas`, `combinePolicy`, `scaleUpStabilizationWindow`, `scaleUpCooldown`, `scaleDownStabilizationWindow`, `scaleDownCooldown`, `scaleUpTolerance`, `scaleDownTolerance`. Use the exact `scaledobject.kaito.sh/` prefix and canonical spellings. Reuse case-insensitive key normalization, require byte-identical values for aliases, and reject conflicts/unknown keys; values and metric fields remain case-sensitive.
-- **Optional tuning:** retain scaler defaults; allow only `combinePolicy: AND`, stabilization 0–3600 seconds, cooldown 1–1800 seconds, and finite non-negative tolerances with compatible HPA feature gates. Reject empty/malformed values and scale-to-zero settings. High tolerances can suppress scaling.
+### Scaling Signals and Safety
 
-### Three Replica Modes
+- **Metrics:** read each role's actual engine endpoint and aggregate per Workspace, not per worker/GPU. Require fresh, complete coverage; missing or invalid data is not zero load and must not trigger scale-down. Native engine gauges do not include router-only backlog.
+- **Decisions:** scale up above the upper threshold once existing desired capacity is ready; request stabilized scale-down below the lower threshold; otherwise hold. Respect positive bounds and scaler rate limits.
+- **Safe removal:** before deleting a selected Workspace, stop new assignments and confirm its accepted requests, active generation and KV transfers have completed. The InferenceSet controller coordinates this with the router/engine. Missing acknowledgment or a drain timeout keeps the Workspace running; a changed replica target must be rechecked before deletion. Cooldowns, PDBs and termination grace alone are insufficient. Enable downscale only after this integration is tested; observation or scale-up-only operation can come first.
 
-| Mode | MRI input | Replica writer |
-| --- | --- | --- |
-| Fixed | Explicit replicas, or legacy default for new roles without autoscaling intent | MRI controller |
-| Managed | Selected valid policy; nil replicas | KEDA HPA via child `/scale` |
-| External | Nil replicas, no managed policy, explicit `scaledobject.kaito.sh/external-roles` marker | External writer |
+## API and Compatibility Requirements
 
-The external marker is a strict JSON list of unique existing roles, e.g. `["decode"]`. Missing/false auto-provision alone does not mean external mode.
+- Validate the complete policy before projection: known unique roles, consistent opt-in, no competing replica writer, `1 <= min-replicas <= max-replicas`, and one gauge with finite `0 <= downthreshold < upthreshold`. Invalid updates must not partially apply or implicitly disable autoscaling. Reuse scaler validation/defaults instead of introducing a second tuning model.
+- Align base and Helm CRDs with **mode-aware mutating admission**: managed/external roles must keep omitted replicas nil after API-server persistence; new fixed roles retain the legacy default one. Remove the unconditional role default and preserve existing ownership during migration. Option #1 needs this shared defaulting work too.
+- Expose per-role ownership, policy convergence, scaling readiness and blocked-drain state through status. Detailed status fields and drain protocol belong in the implementation design, not this proposal's core API decision.
+- Keep standalone InferenceSet behavior, existing fixed MRI behavior and the child `/scale` interface compatible. No new resource kind or MRI `/scale` is needed.
+- Before a KAITO downgrade, release autoscaler/external ownership and persist explicit fixed counts while the compatible controller is still running. External mode is not a safe legacy downgrade target because old schema defaults can turn nil into one. A scaler-only rollback must also release its HPA before another writer takes over.
 
-**Defaulting prerequisite:** align API markers and base/Helm CRDs, removing the Helm schema's unconditional role `default: 1`. Add mode-aware **mutating admission**, not just `SetDefaults` or validation: persist the legacy default one for new fixed roles, preserve omitted/null replicas for managed/external roles, and reject explicit-count conflicts. Preserve already-persisted nil ownership through baseline-aware updates/migration. Install schema and admission together before enabling policies.
-
-Existing standalone InferenceSets keep their annotation format and semantics; do not require a role map or impose MRI-only validation on them. Existing fixed MRIs must not silently become autoscaled.
-
-## Reconciliation and Writer Handoffs
-
-```text
-MRI policy
-  → KAITO: validate, normalize, project child metadata
-  → keda-kaito-scaler: reconcile the owned ScaledObject
-  → KEDA: reconcile HPA configuration
-  → HPA: write child InferenceSet /scale
-  → KAITO: create Workspaces / drain before deletion
-```
-
-Resource ownership is **MRI → InferenceSet → ScaledObject → HPA**. The router/Endpoint Picker places requests and participates in draining; it does not control replica counts.
-
-### Continuous Updates
-
-- **MRI controller:** watch policy/ownership changes and child drift, including metadata-only gate, role-map and external-marker edits. Persist projected-key ownership; patch only matching MRI-owned children, remove stale owned keys, preserve unrelated metadata and reject ownership collisions. Filter every projected/scaler/control key from downstream workload-copy paths. Normalize metrics/defaults to avoid formatting-only patch loops.
-- **Scaler controller:** extend its standalone annotation-update/cleanup path to opted-in MRI children. Watch child metadata and owned-object drift/deletion; update the existing ScaledObject's managed fields in place. Removed settings revert to documented defaults. Do not adopt manual autoscalers or recreate an object for ordinary bounds/threshold/tuning edits.
-- **KEDA:** owns HPA configuration. MRI must not patch the HPA or reset replicas during policy updates. Changing a bound may subsequently change replicas through the HPA; it never bypasses draining.
-
-For example, prefill `max-replicas: "8" → "12"` updates only prefill's child annotation, ScaledObject `maxReplicaCount`, then HPA `maxReplicas`; decode is unchanged.
-
-This chain is not atomic. Retry conflicts, restarts and partial failures against the latest desired state; retain accepted configuration and mark pending/degraded until downstream state converges. Track a normalized desired/applied policy revision scoped to MRI/child UID, not just `observedGeneration`, to acknowledge metadata-only updates. Report policy acceptance, projection, scaler/HPA readiness, metric coverage and handoff/drain status separately from serving readiness. Avoid unconditional KEDA watches when the optional integration is absent.
-
-### Single-Writer Transitions
-
-1. **Enter managed:** stop MRI enforcement or confirm external-writer release before enabling scaling. Detect competing autoscalers by target/UID; report conflicts without adopting/deleting manual resources. New children may bootstrap at the InferenceSet default one; HPA converges to the minimum, with activation pending until capacity is ready.
-2. **Update policy:** retain the HPA writer and reconcile in place. Reject invalid updates; if invalid stored state is discovered, retain accepted child configuration, suspend unsafe scaling decisions and report degradation.
-3. **Leave managed:** in one MRI update, remove managed settings and select explicit fixed replicas or the external marker. Disable activation, delete only the owned ScaledObject/HPA without restoring replicas, and confirm control release **before** starting the replacement writer. External mode retains the last count and creates no autoscaler.
-4. **Recover/replace:** retain cleanup identity across policy/role removal, disablement, restarts and child UID changes. A reused name is not the same target. Missing components leave handoff pending; operators must stop external writers not discoverable as Kubernetes autoscalers.
-
-## Metrics and Safe Scale-Down
-
-### Metric Contract
-
-- Discover Workspaces by namespace and child owner UID, with MRI/role labels as additional boundaries. Sum request series per Workspace, deduplicate parallel-engine views, then average across eligible Workspaces—not workers. Reject unsupported topologies rather than changing units.
-- Verify deployed engine metric names/types/labels and role-specific endpoints: prefill vLLM uses 5000; decode's sidecar uses 5000 and its vLLM engine uses **5001**. Confirm Service `/metrics` forwarding or configure the internal engine endpoint; do not accept arbitrary policy URLs.
-- Require fresh, complete eligible-Workspace coverage (maximum age: two scrape intervals). Include coverage in readiness before adding a Workspace to the denominator. Missing, stale, negative, non-finite or partial metrics are errors, never zero load.
-- Scale up above the up-threshold only when desired capacity is ready; below the down-threshold request stabilized downscale; otherwise hold. Reuse scaler defaults and one-replica rate limits within positive bounds. On metric errors, new policies remain pending and active policies hold/degrade; verify KEDA caching/formulas/bounds cannot produce a downscaling fallback. Preserve standalone aggregation behavior.
-
-Native engine gauges exclude router-only backlog. Floors mitigate cold starts but do not guarantee client SLOs; stalled initialization must be reported rather than repeatedly allocating capacity.
-
-### Candidate-Specific Drain Barrier
-
-An HPA target reduction is **not permission to terminate active inference**. The InferenceSet controller, not the scaler, must:
-
-1. Select one candidate Workspace and persist its UID, target and drain-attempt identity before changing routing; retain enough ready survivors for the target/floor.
-2. Exclude that candidate from new router/EPP assignments while keeping connections/endpoints needed for accepted requests and KV transfers.
-3. Require a fresh acknowledgment for that candidate and attempt: no queued/accepted requests, active generation or outstanding KV transfers, and no new assignments possible.
-4. Recheck candidate UID, routing exclusion, current target and surviving capacity before deletion. Resume after restart; coordinate with rolling upgrades; cancel and restore routing if scale-up retains the candidate. Missing/stale acknowledgments or timeout keep it running—no forced deletion.
-
-**Keep managed-role downscale disabled until the serving integration and failure tests exist.** Role-average metrics, cooldowns, PDBs and termination grace do not replace this barrier; start with observation or scale-up-only operation.
-
-## Required Changes and Acceptance Criteria
-
-| Area | Required work |
-| --- | --- |
-| Input/API | Select one input. Option #2 adds optional role `Annotations map[string]string`, JSON `annotations,omitempty`, string-valued OpenAPI map and deepcopy support. Both options require strict parsing/validation, mode-aware mutation and aligned base/Helm CRDs. |
-| MRI status | Add optional `status.roles[]`, list-map keyed by type: ownership mode, policy revision, child/scaler/HPA name+UID refs, desired/ready counts, metric timestamp/expected/sampled coverage, and standard conditions. Keep top-level status fields; unknown metrics stay unset. |
-| Drain status | Add optional controller-owned `InferenceSet.status.drain` to **both served API versions**: drain ID, Workspace name/UID, target, policy digest, phase/timestamps and conditions. Only the InferenceSet controller writes it; MRI summarizes it. Persist until deletion or canceled-drain routing recovery completes. |
-| Controllers | Metadata-only watches, normalized projection, stale-key cleanup, revision-aware status, MRI-child scaler support, in-place updates and ordered writer release. Current MRI workload-template annotation copying is not the proposed child-metadata projection. |
-| Metrics/serving | Complete role-specific coverage, Workspace aggregation, router/engine/connector drain request and acknowledgment integration. |
-
-Update API/deepcopy code under `api/v1alpha1/` and `api/v1beta1/`, and both resources' manifests in `config/crd/bases/` and `charts/kaito/workspace/templates/`. Keep InferenceSet replica defaults/minimums, status replica/selector fields and `/scale` unchanged. No new resource kind, API version, MRI `/scale`, Workspace field or KEDA CRD change is needed.
-
-Acceptance tests must cover:
-
-- Equivalent normalized workload/policy output from the two examples as design fixtures, without requiring both production inputs; strict parser, gate/map consistency, aliases, conflicts, role isolation and metadata-size validation.
-- Raw create/update through API-server schema defaulting, mutation and validation, with persisted readback for **base and Helm installs**: omitted/null managed/external replicas stay nil; legacy fixed defaults and explicit-count conflicts behave correctly. Round-trip new status through both served InferenceSet versions; test Option #2 map deepcopy if selected.
-- Metadata-only edits and child drift; bounds/threshold/tuning updates and removal/default restoration; owned ScaledObject recovery, partial failures, restarts, UID changes and latest-policy status without a second replica writer.
-- Missing/partial/stale metrics never cause downscale; drain timeout/restart, scale-up cancellation and rolling upgrades preserve active requests/KV transfers. Compare client errors/latency and GPU cost with fixed capacity.
-- Fixed MRI and standalone scaler compatibility, ordered handoffs and both rollback paths below.
-
-## Rollout and Rollback
-
-Enable in order: aligned CRDs/admission → projection/scaler/validated metrics → tested drain integration. Publish compatible component versions. Users edit MRI policy, not generated children or HPA-owned counts, and inspect MRI role status plus child InferenceSets, ScaledObjects and HPAs for convergence.
-
-- **KAITO downgrade:** while compatible KAITO still runs, release managed/external writers and select explicit, capacity-appropriate fixed counts. Confirm HPA cleanup/external release before MRI enforces counts; verify persisted non-nil counts and remove managed/external intent before downgrading chart/CRDs/controller. External mode is **not** a safe legacy downgrade target: the old Helm schema can default nil to one. Schema pruning is not autoscaler cleanup.
-- **Scaler-only rollback:** retain KAITO/schema/admission that preserve ownership semantics; complete managed cleanup before enforcing fixed counts or starting an external writer. Never remove the scaler while its HPA still controls replicas.
+Validate policy normalization, persisted defaults in both base/Helm installs, role-isolated updates, single-writer handoffs, missing-metric behavior and active-request-safe scale-down before enabling the feature.
 
 ## References
 

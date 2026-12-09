@@ -41,7 +41,7 @@ Both configuration options below lead to this same architecture. Select **one** 
 
 ## Configuration Options
 
-The examples use the same workload and effective scaling policy. Values are illustrative, not defaults; managed roles deliberately omit `replicas`.
+The examples use the same workload and effective scaling policy. Values are illustrative, not defaults. For roles with autoscaling enabled, leave replicas unset so the HPA—not the MRI controller—controls the replica count.
 
 ### Option #1: Top-Level Role Policy
 

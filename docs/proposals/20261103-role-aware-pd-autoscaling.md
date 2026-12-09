@@ -157,7 +157,21 @@ Watch metadata-only changes as well as spec changes. Reconcile owned resources i
 - Keep standalone InferenceSet behavior, existing fixed MRI behavior and the child `/scale` interface compatible. No new resource kind or MRI `/scale` is needed.
 - Before a KAITO downgrade, release autoscaler/external ownership and persist explicit fixed counts while the compatible controller is still running. External mode is not a safe legacy downgrade target because old schema defaults can turn nil into one. A scaler-only rollback must also release its HPA before another writer takes over.
 
-Validate policy normalization, persisted defaults in both base/Helm installs, role-isolated updates, single-writer handoffs, missing-metric behavior and active-request-safe scale-down before enabling the feature.
+## Implementation To-do — Option #1 Only
+
+Implement the top-level `scaledobject.kaito.sh/auto-provision` and `scaledobject.kaito.sh/roles` input. This checklist does **not** add Option #2's `spec.roles[].annotations` field.
+
+- [ ] **KAITO admission webhooks:** parse and validate the role-policy map; reject invalid policies and competing replica writers. Apply mode-aware defaults so persisted managed/external replicas remain nil and fixed roles retain their existing defaults.
+- [ ] **KAITO API/CRDs and Helm chart:** align replica defaulting and webhook installation across base and Helm deployments; add the status support needed for policy convergence and draining. Update generated schemas/deepcopy code without adding a role annotations field or changing `/scale`.
+- [ ] **KAITO MRI controller:** watch top-level annotation changes, normalize each role's policy into its child InferenceSet metadata, reconcile updates/removals, and report role status. Preserve unrelated metadata and coordinate single-writer ownership handoffs.
+- [ ] **`keda-kaito-scaler` controller:** enable opted-in MRI children, reconcile their ScaledObjects in place, and clean up owned autoscaling resources on disablement. Preserve standalone InferenceSet behavior and reject conflicting manual autoscalers.
+- [ ] **`keda-kaito-scaler` metrics path:** discover role-specific engine endpoints, aggregate by Workspace, and enforce fresh/complete coverage and capacity-readiness checks before scaling decisions.
+- [ ] **KAITO InferenceSet controller:** drain a selected Workspace before deletion, retain progress across reconciliation/restarts, and recheck the desired replica count before completing removal.
+- [ ] **Serving integration — router/EPP and engine/KV-transfer layer:** stop new assignments to the selected Workspace and expose confirmation that accepted requests and KV transfers have completed. Keep downscale disabled until this integration is validated.
+- [ ] **Tests across KAITO and the scaler:** cover Option #1 normalization, persisted defaults with base/Helm installs, role-isolated policy updates, ownership handoffs, missing metrics, restart recovery, safe draining and rollback.
+- [ ] **Deployment and user documentation:** document compatible component versions, Option #1 configuration, rollout order and safe downgrade; verify fixed MRI and standalone InferenceSet compatibility.
+
+Reuse KEDA's existing ScaledObject/HPA integration; this design does not require a new KEDA API or upstream KEDA controller changes.
 
 ## References
 

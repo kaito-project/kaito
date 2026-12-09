@@ -517,6 +517,11 @@ print_diagnostics() {
   else
     echo "no csi-local-node pod found on worker node '${worker_node:-<unknown>}'"
   fi
+  if [[ "${STREAMING_ENABLED:-false}" == "true" ]]; then
+    echo "--- DACS cache and pods ---"
+    kubectl get cache -n kube-system -o wide 2>&1 || true
+    kubectl get pods -n kube-system -l 'app.kubernetes.io/instance=dacs' -o wide 2>&1 || true
+  fi
   echo "::endgroup::"
 
   echo "::group::${ws} — inference pod logs (last ${DIAG_LOG_LINES} lines)"
@@ -561,7 +566,8 @@ configure_storage() {
 }
 
 prepare_streaming_storage() {
-  local workspace="$1" timeout="$2" node nodes
+  local workspace="$1" timeout="$2" node nodes start_epoch wait_timeout
+  start_epoch="$(date +%s)"
   nodes="$(jq -c '.status.workerNodes // []' "$workspace")" || return 1
   [[ "$nodes" != "[]" ]] || { log "ERROR: no workspace nodes to prepare"; return 1; }
   while IFS= read -r node; do
@@ -580,7 +586,10 @@ prepare_streaming_storage() {
       metadata: {name: "cache-sample", namespace: "kube-system",
         labels: {"kaito.sh/preset-regression": $uid}},
       spec: (. + {serverSizeInGB: 64, serverThreads: 16, tolerations: [{operator: "Exists"}]})
-    }' | kubectl create -f - --request-timeout=30s
+    }' | kubectl create -f - --request-timeout=30s || return 1
+  wait_timeout=$((timeout - ($(date +%s) - start_epoch)))
+  [[ "$wait_timeout" -gt 0 ]] || { log "ERROR: DACS readiness budget exhausted"; return 1; }
+  kubectl wait --for=condition=Ready cache/cache-sample -n kube-system --timeout="${wait_timeout}s"
 }
 
 teardown() {
@@ -774,7 +783,7 @@ EOF
     if [[ "$storage_enabled" == "true" && "$storage_prepared" != "true" &&
           "$(jq '.status.workerNodes // [] | length' "$ws_json")" -gt 0 ]]; then
       local storage_timeout=$((deadline - $(date +%s)))
-      [[ "$storage_timeout" -le 300 ]] || storage_timeout=300
+      [[ "$storage_timeout" -le 600 ]] || storage_timeout=600
       if [[ "$storage_timeout" -le 0 ]] || ! prepare_streaming_storage "$ws_json" "$storage_timeout"; then
         reason="DACS preparation failed; see storage setup and pod diagnostics"
         break

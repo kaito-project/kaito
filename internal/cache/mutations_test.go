@@ -15,6 +15,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -279,6 +280,9 @@ type availabilityTestProvider struct {
 	name           string
 	available      bool
 	availableErr   error
+	ready          *bool
+	readyReason    string
+	readyErr       error
 	mutations      *PodMutations
 	mutationsCalls int
 }
@@ -290,7 +294,10 @@ func (p *availabilityTestProvider) IsAvailable(_ context.Context, _ string) (boo
 }
 
 func (p *availabilityTestProvider) IsReady(_ context.Context, _ string) (bool, string, error) {
-	return p.available, "", nil
+	if p.ready != nil {
+		return *p.ready, p.readyReason, p.readyErr
+	}
+	return p.available, p.readyReason, p.readyErr
 }
 
 func (p *availabilityTestProvider) PodMutations(_ context.Context, _ CacheConcern, _ *kaitov1beta1.Workspace, _, _ string, _ map[string]string) (*PodMutations, error) {
@@ -357,6 +364,54 @@ func TestCollectMutations_RequiredUnavailableProviderReturnsError(t *testing.T) 
 	}
 	if !strings.Contains(err.Error(), "not available") {
 		t.Fatalf("expected availability error, got %v", err)
+	}
+}
+
+func TestCollectMutations_RequiredNotReadyProviderReturnsError(t *testing.T) {
+	isolateProviderRegistry(t)
+
+	notReady := false
+	provider := &availabilityTestProvider{
+		name:        "readiness-test",
+		available:   true,
+		ready:       &notReady,
+		readyReason: "cache not ready: StatefulSetNotFound",
+	}
+	Register(provider)
+
+	ws := &kaitov1beta1.Workspace{}
+	attachment := &Attachment{
+		ModelWeights: &ConcernConfig{
+			Provider: ProviderName(provider.name),
+			Mode:     ModeRequired,
+		},
+	}
+
+	_, err := collectMutations(context.Background(), ws, attachment, "microsoft/phi-4", "main", nil)
+	if err == nil {
+		t.Fatal("expected error for unready required provider")
+	}
+	if !strings.Contains(err.Error(), "StatefulSetNotFound") {
+		t.Fatalf("expected readiness reason in error, got %v", err)
+	}
+	if provider.mutationsCalls != 0 {
+		t.Fatalf("expected PodMutations not to be called while unready, got %d calls", provider.mutationsCalls)
+	}
+
+	provider.readyErr = errors.New("API timeout")
+	_, err = collectMutations(context.Background(), ws, attachment, "microsoft/phi-4", "main", nil)
+	if err == nil || !strings.Contains(err.Error(), "API timeout") {
+		t.Fatalf("expected readiness error, got %v", err)
+	}
+
+	// Opportunistic mode still proceeds when available even if not yet ready.
+	provider.readyErr = nil
+	attachment.ModelWeights.Mode = ModeOpportunistic
+	if _, err := collectMutations(context.Background(), ws, attachment, "microsoft/phi-4", "main", nil); err != nil {
+		t.Fatalf("opportunistic mode should not block on readiness: %v", err)
+	}
+	if provider.mutationsCalls != 1 {
+		t.Fatalf("expected PodMutations to be called once in opportunistic mode, got %d", provider.mutationsCalls)
 	}
 }
 

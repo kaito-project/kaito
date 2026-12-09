@@ -255,6 +255,19 @@ func collectConcernMutations(ctx context.Context, ws *kaitov1beta1.Workspace, co
 		return nil, nil
 	}
 
+	if config.Mode == ModeRequired {
+		ready, reason, readyErr := provider.IsReady(ctx, cacheName)
+		if readyErr != nil {
+			return nil, fmt.Errorf("%s provider %q readiness check failed: %w", label, config.Provider, readyErr)
+		}
+		if !ready {
+			if reason != "" {
+				return nil, fmt.Errorf("%s provider %q not ready: %s", label, config.Provider, reason)
+			}
+			return nil, fmt.Errorf("%s provider %q not ready", label, config.Provider)
+		}
+	}
+
 	mutations, err := provider.PodMutations(ctx, concern, ws, modelName, modelRevision, config.Parameters)
 	if err != nil {
 		if config.Mode == ModeRequired {

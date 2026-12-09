@@ -36,6 +36,7 @@ kubectl() {
       jq -n --arg value "$NODE_LABEL" \
         '{metadata:{labels:{"dacs.azure.com/processing-unit":$value}}}';;
     "create -f") test "$PREPARED" = true && cat;;
+    "wait --for=condition=Ready") test "${CACHE_READY_STATUS:-0}" = 0;;
     *) return 99;;
   esac
 }
@@ -93,15 +94,21 @@ resource:
                 self.assertEqual(expected, "dacs.azure.com/processing-unit" in labels)
 
     def test_cache_waits_for_owned_nodes_and_disk_preparation(self):
-        """Empty, unowned and failed-initialization nodes never create a Cache."""
-        for nodes, label, exit_code, expected in (
-            ([], "cpu", "0", False),
-            (["gpu"], "unowned", "0", False),
-            (["gpu"], "cpu", "1", False),
-            (["gpu"], "cpu", "0", True),
+        """Empty, unowned, failed-init, and unready Cache runs fail closed."""
+        for nodes, label, exit_code, ready_code, expected in (
+            ([], "cpu", "0", "0", False),
+            (["gpu"], "unowned", "0", "0", False),
+            (["gpu"], "cpu", "1", "0", False),
+            (["gpu"], "cpu", "0", "1", False),
+            (["gpu"], "cpu", "0", "0", True),
         ):
             with (
-                self.subTest(nodes=nodes, label=label, exit_code=exit_code),
+                self.subTest(
+                    nodes=nodes,
+                    label=label,
+                    exit_code=exit_code,
+                    ready_code=ready_code,
+                ),
                 tempfile.TemporaryDirectory() as directory,
             ):
                 manifest = Path(directory) / "workspace.json"
@@ -113,6 +120,7 @@ resource:
                     manifest,
                     NODE_LABEL=label,
                     HELM_STATUS=exit_code,
+                    CACHE_READY_STATUS=ready_code,
                 )
                 self.assertEqual(expected, result.returncode == 0, result.stderr)
                 if expected:
@@ -122,7 +130,7 @@ resource:
                             "kaito.sh/preset-regression"
                         ],
                     )
-                else:
+                elif ready_code == "0":
                     self.assertEqual("", result.stdout)
 
 

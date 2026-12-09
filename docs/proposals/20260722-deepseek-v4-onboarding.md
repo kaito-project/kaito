@@ -129,15 +129,15 @@ The slim runtime image ships no `nvcc`, but DeepGEMM JIT-compiles at runtime. Fo
 any model that `RequiresDeepGEMM()` (currently the V4 family) KAITO provisions a CUDA
 toolkit on the node and points `CUDA_HOME` at it:
 
-- The toolkit lives at a fixed **node hostPath** (`/opt/kaito/cuda/129`), mounted
+- The toolkit lives at a fixed **node hostPath** (`/opt/kaito/cuda/130`), mounted
   read-only into the main container.
-- A `cuda-toolkit-provisioner` init container installs `cuda-toolkit-12-9` into that
+- A `cuda-toolkit-provisioner` init container installs `cuda-toolkit-13-0` into that
   hostPath if `nvcc` is absent, serialized with `flock` and idempotent (skips when
   already present). Because it is node-scoped, the install **survives pod recreation
   and is shared by all pods on the node** — only cold nodes pay the install.
 - The OS version in KAITO base image needs to be pinned to Debian bookworm (glibc 2.36),
   because `nvcc` host-compiles against the container's headers (glibc 2.41 / trixie
-  breaks CUDA 12.9's `nvcc`).
+  can conflict with CUDA host compilation).
 
 ### Weight delivery
 

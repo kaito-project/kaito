@@ -2448,7 +2448,7 @@ func TestGeneratePresetInferenceCUDAToolkitProvisioner(t *testing.T) {
 	}
 
 	t.Run("DeepGEMM model without annotation uses the default baked path", func(t *testing.T) {
-		const defaultPath = "/opt/kaito/cuda/129"
+		const defaultPath = "/opt/kaito/cuda/130"
 		podSpec := genPodSpec(t, "test-deepgemm-model", nil)
 
 		var prov *corev1.Container

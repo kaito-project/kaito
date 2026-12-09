@@ -168,7 +168,9 @@ rag-service-test: ## Run RAG Engine service tests with pytest.
 
 .PHONY: tuning-metrics-server-test
 tuning-metrics-server-test: ## Run Tuning Metrics Server tests with pytest.
-	pip install -r ./presets/workspace/dependencies/requirements-test.txt
+	@wheels=$$(mktemp -d); trap 'rm -rf "$$wheels"' EXIT; \
+	python docker/presets/models/tfs/prepare_cuda13_wheels.py "$$wheels" && \
+	pip install -r ./presets/workspace/dependencies/requirements-test.txt --find-links "$$wheels" --extra-index-url https://download.pytorch.org/whl/cu130 && pip check
 	pip install pytest-cov
 	pytest --cov -o log_cli=true -o log_cli_level=INFO presets/workspace/tuning/text-generation/metrics
 
@@ -180,9 +182,10 @@ tuning-metrics-server-test: ## Run Tuning Metrics Server tests with pytest.
 
 .PHONY: inference-api-e2e
 inference-api-e2e: ## Run inference API e2e tests with pytest.
-	pip install --no-cache-dir -r ./presets/workspace/dependencies/requirements-test.txt --upgrade
-	pip install --no-cache-dir --force-reinstall --no-deps huggingface-hub==1.31.0
-	python -c "import importlib.metadata; assert importlib.metadata.version('huggingface-hub') == '1.31.0'"
+	@wheels=$$(mktemp -d); trap 'rm -rf "$$wheels"' EXIT; \
+	python docker/presets/models/tfs/prepare_cuda13_wheels.py "$$wheels" && \
+	pip install --no-cache-dir -r ./presets/workspace/dependencies/requirements-test.txt --upgrade --find-links "$$wheels" --extra-index-url https://download.pytorch.org/whl/cu130 && pip check
+	python -c "import importlib.metadata; assert importlib.metadata.version('huggingface-hub') == '2.0.0'"
 	pip install pytest-cov
 	pytest --cov -o log_cli=true -o log_cli_level=INFO presets/workspace/inference/vllm
 	pytest --cov -o log_cli=true -o log_cli_level=INFO presets/workspace/inference/text-generation

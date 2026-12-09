@@ -105,7 +105,7 @@ const (
 
 	// defaultCudaHomePath is the default location to install CUDA toolkit and used as
 	// CUDA_HOME.
-	defaultCudaHomePath = "/opt/kaito/cuda/129"
+	defaultCudaHomePath = "/opt/kaito/cuda/130"
 
 	localNVMeStorageClass = "kaito-local-nvme-disk"
 
@@ -618,10 +618,10 @@ func GetDesiredInferenceBaseImage(ctx context.Context, ws *v1beta1.Workspace) (p
 }
 
 // GetBaseRuntimeVersion returns the inference engine version baked into the base
-// image for the given runtime, sourced from the base model metadata. It returns
+// image for the given runtime, sourced from the selected base image metadata. It returns
 // an empty string when the runtime is unrecognized or the version is not set.
-func GetBaseRuntimeVersion(runtimeName pkgmodel.RuntimeName) string {
-	rv := catalog.MustGet("base").RuntimeVersion
+func GetBaseRuntimeVersion(runtimeName pkgmodel.RuntimeName, baseImage pkgmodel.Metadata) string {
+	rv := baseImage.RuntimeVersion
 	switch runtimeName {
 	case pkgmodel.RuntimeNameVLLM:
 		return rv.VLLM
@@ -964,7 +964,7 @@ func buildMainContainerEnv(runtimeName pkgmodel.RuntimeName, inferenceParam *pkg
 // cuda-toolkit-provisioner init container.
 //
 // The init container ensures the CUDA toolkit is present at CUDA_HOME on the node:
-// cuda-provision.sh installs cuda-toolkit-12-9 there when nvcc is missing and is
+// cuda-provision.sh installs cuda-toolkit-13-0 there when nvcc is missing and is
 // idempotent (skips when the toolkit is already baked or was installed by an earlier
 // pod). It mounts the hostPath read-write and serializes with flock so concurrent
 // pods on the same node don't install at once. It reuses the base image (which ships

@@ -23,15 +23,19 @@ import (
 )
 
 func TestGetBaseRuntimeVersion(t *testing.T) {
-	base := catalog.MustGet("base")
+	for _, name := range []string{"base", "base-cpu"} {
+		base := catalog.MustGet(name)
 
-	// The base entry must define both engine versions so the status can surface them.
-	assert.NotEmpty(t, base.RuntimeVersion.VLLM, "base vllm runtime version should be set")
-	assert.NotEmpty(t, base.RuntimeVersion.Transformers, "base transformers runtime version should be set")
+		// Each image exposes only the engine versions it ships.
+		assert.NotEmpty(t, base.RuntimeVersion.VLLM, "base vllm runtime version should be set")
+		if name == "base" {
+			assert.NotEmpty(t, base.RuntimeVersion.Transformers, "base transformers runtime version should be set")
+		}
 
-	assert.Equal(t, base.RuntimeVersion.VLLM, GetBaseRuntimeVersion(pkgmodel.RuntimeNameVLLM))
-	assert.Equal(t, base.RuntimeVersion.Transformers, GetBaseRuntimeVersion(pkgmodel.RuntimeNameHuggingfaceTransformers))
-	assert.Empty(t, GetBaseRuntimeVersion(pkgmodel.RuntimeName("unknown")))
+		assert.Equal(t, base.RuntimeVersion.VLLM, GetBaseRuntimeVersion(pkgmodel.RuntimeNameVLLM, base))
+		assert.Equal(t, base.RuntimeVersion.Transformers, GetBaseRuntimeVersion(pkgmodel.RuntimeNameHuggingfaceTransformers, base))
+		assert.Empty(t, GetBaseRuntimeVersion(pkgmodel.RuntimeName("unknown"), base))
+	}
 }
 
 func TestGetPresetQuantization(t *testing.T) {

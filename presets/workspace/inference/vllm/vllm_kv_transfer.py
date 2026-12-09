@@ -67,7 +67,7 @@ def set_kv_transfer_config_if_applicable(args: argparse.Namespace) -> None:
             "kv_connector_module_path": "lmcache.integration.vllm.lmcache_mp_connector",
             "kv_role": "kv_both",
             "kv_connector_extra_config": {
-                "lmcache.mp.host": f"tcp://{LMCACHE_HOST}",
+                "lmcache.mp.host": f"grpc://{LMCACHE_HOST}",
                 "lmcache.mp.port": LMCACHE_PORT,
                 "lmcache.mp.isolated_ipc": True,
             },

@@ -4,7 +4,7 @@
 # Invoked by the cuda-toolkit-provisioner init container for models that require
 # DeepGEMM (e.g. FP8 models like DeepSeek-V4), which JIT-compile CUDA kernels with
 # nvcc that the slim base image does not ship. This installs the JIT-only subset of
-# CUDA 12.9 (nvcc + runtime headers/libs + NVRTC + CCCL) from NVIDIA's apt repo into
+# CUDA 13.0 (nvcc + runtime headers/libs + NVRTC + CCCL) from NVIDIA's apt repo into
 # the target directory (a node hostPath the main container uses as CUDA_HOME).
 #
 # The target dir is a node hostPath, so the install survives pod recreation and is
@@ -16,14 +16,17 @@
 set -euo pipefail
 
 TARGET="${1:-/opt/cuda}"
-CUDA_PKG_VERSION="12-9"
-CUDA_HOME_SRC="/usr/local/cuda-12.9"
+CUDA_PKG_VERSION="13-0"
+CUDA_HOME_SRC="/usr/local/cuda-13.0"
 
 # Idempotent: skip if a working nvcc is already staged (e.g. a previous init run
 # on the same pod's shared volume).
 if [ -x "${TARGET}/bin/nvcc" ]; then
-    echo "cuda-provision: nvcc already present at ${TARGET}/bin/nvcc; skipping install"
-    "${TARGET}/bin/nvcc" --version || true
+    if ! "${TARGET}/bin/nvcc" --version | grep -q 'release 13\.0,'; then
+        echo "cuda-provision: ${TARGET}/bin/nvcc is not CUDA 13.0; use a separate CUDA 13.0 toolkit path" >&2
+        exit 1
+    fi
+    echo "cuda-provision: CUDA 13.0 nvcc already present at ${TARGET}/bin/nvcc; skipping install"
     exit 0
 fi
 

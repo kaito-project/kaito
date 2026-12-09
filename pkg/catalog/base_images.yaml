@@ -9,7 +9,7 @@ images:
   # base image with no model weights
   - name: base
     runtimeVersion:
-      vllm: 0.32.0
+      vllm: 0.34.0
       transformers: 5.19.0
   # vLLM CPU runtime image with no model weights (linux/amd64 only)
   - name: base-cpu

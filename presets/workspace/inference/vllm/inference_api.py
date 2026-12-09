@@ -28,7 +28,6 @@ from typing import get_args
 import rate_limit
 import uvloop
 import vllm.entrypoints.launchers.api_server.entry as api_server_entry
-import vllm.entrypoints.launchers.cli_args as launcher_cli_args
 from _workarounds import model_asset_prefetch
 from huggingface_hub import HfFileSystem, scan_cache_dir
 from kaito_inference_config import KaitoInferenceConfig
@@ -39,6 +38,17 @@ from vllm.lora.peft_helper import PEFTHelper
 from vllm.utils.argparse_utils import FlexibleArgumentParser
 from vllm.v1.metrics.prometheus import get_prometheus_registry
 from vllm_kv_transfer import configure_kv_transfer_and_lmcache, is_cpu_runtime
+
+try:
+    import vllm.entrypoints.common.cli_args as launcher_cli_args
+except ModuleNotFoundError as exc:
+    # The CPU image still uses vLLM 0.32, before cli_args moved to common.
+    if exc.name not in (
+        "vllm.entrypoints.common",
+        "vllm.entrypoints.common.cli_args",
+    ):
+        raise
+    import vllm.entrypoints.launchers.cli_args as launcher_cli_args
 
 # Initialize logger
 logger = logging.getLogger(__name__)

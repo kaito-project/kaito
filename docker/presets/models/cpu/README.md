@@ -2,9 +2,9 @@
 
 `kaito-base-cpu` packages the upstream vLLM CPU runtime with KAITO's
 existing vLLM scripts and chat templates. It contains no model weights and
-supports **linux/amd64 only**. The upstream vLLM version must match
-`presets/workspace/dependencies/requirements.txt`; do not install that GPU
-requirements file into this image.
+supports **linux/amd64 only**. The CPU runtime remains independently pinned at
+vLLM 0.32.0; GPU now uses vLLM 0.34.0 / CUDA 13.0. Do not install the GPU
+`presets/workspace/dependencies/requirements.txt` into this image.
 
 Build locally without publishing:
 

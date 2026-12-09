@@ -27,6 +27,7 @@ import (
 	"k8s.io/klog/v2"
 
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
+	"github.com/kaito-project/kaito/internal/inference"
 	"github.com/kaito-project/kaito/internal/k8s/k8sclient"
 )
 
@@ -192,6 +193,10 @@ func extractTagPayload(line, tag string) string {
 // the last KAITO_BENCHMARK_RESULT line. It is called only when the workspace
 // inference is ready and the benchmark annotation is set.
 func reconcileBenchmarkResult(ctx context.Context, wObj *kaitov1beta1.Workspace) (*kaitov1beta1.Performance, error) {
+	baseImage, err := inference.GetDesiredInferenceBaseImage(ctx, wObj)
+	if err != nil {
+		return nil, fmt.Errorf("selecting benchmark runtime image: %w", err)
+	}
 	podName := wObj.Name + benchmarkPodIndexSuffix
 
 	tailLines := benchmarkLogTailLines
@@ -209,7 +214,7 @@ func reconcileBenchmarkResult(ctx context.Context, wObj *kaitov1beta1.Workspace)
 	if wObj.Inference != nil && wObj.Inference.Preset != nil {
 		presetName = string(wObj.Inference.Preset.Name)
 	}
-	runtimeConfig := RuntimeMetadataConfig(kaitov1beta1.GetWorkspaceRuntimeName(wObj), presetName)
+	runtimeConfig := RuntimeMetadataConfig(kaitov1beta1.GetWorkspaceRuntimeName(wObj), presetName, baseImage)
 
 	result, err := parseBenchmarkResult(io.LimitReader(stream, maxLogReadBytes), runtimeConfig)
 	if err != nil {

@@ -1,8 +1,6 @@
 # syntax=docker/dockerfile:1
-# Pinned to Debian bookworm (glibc 2.36). The default python:3.12-slim floats to
-# Debian trixie (glibc 2.41), whose C23 cospi/sinpi math declarations are
-# incompatible with CUDA 12.9's nvcc host-compile (used by the optional runtime
-# CUDA toolkit install for DeepGEMM). bookworm avoids that conflict.
+# Keep the host compiler/glibc baseline stable for CUDA runtime JIT compilation.
+# The supported wheel target is Python 3.12, Debian bookworm, Linux amd64.
 FROM python:3.12-slim-bookworm AS dependencies
 
 ARG MODEL_TYPE
@@ -35,28 +33,22 @@ ARG UV_VERSION=0.13.4
 
 COPY presets/workspace/dependencies/requirements.txt /workspace/requirements.txt
 
-# Install the CUDA 12.9 build of the stack (vLLM, torch, LMCache) instead of the
-# default CUDA 13 wheels, because CUDA 13 requires 580+ Nvidia GPU drivers.
+# vLLM 0.34 / torch 2.14 / LMCache 0.5.9 use CUDA 13.0 (NVIDIA driver 580+).
+# Prepare hash-pinned, tested compatibility wheels; resolve ALL dependencies.
 RUN --mount=type=cache,target=/root/.cache/pip \
     --mount=type=bind,source=docker/presets/models/tfs/prune_virtualenv_seed_wheels.py,target=/tmp/prune_virtualenv_seed_wheels.py \
+    --mount=type=bind,source=docker/presets/models/tfs/prepare_cuda13_wheels.py,target=/tmp/prepare_cuda13_wheels.py \
+    --mount=type=bind,source=docker/presets/models/tfs/check_cuda13_stack.py,target=/tmp/check_cuda13_stack.py \
     pip3 install --no-cache-dir "uv==${UV_VERSION}" && \
-    VLLM_VERSION=$(grep 'vllm==' /workspace/requirements.txt | cut -d'=' -f3 | tr -d ' ') && \
-    LMCACHE_VERSION=$(grep 'lmcache==' /workspace/requirements.txt | cut -d'=' -f3 | tr -d ' ') && \
+    python3 /tmp/prepare_cuda13_wheels.py /tmp/cuda13-wheels && \
     uv pip install --system -q -r /workspace/requirements.txt \
-        --torch-backend=cu129 \
+        --torch-backend=cu130 \
         --index-strategy unsafe-best-match \
-        --extra-index-url "https://wheels.vllm.ai/${VLLM_VERSION}/cu129" \
-        --extra-index-url https://download.pytorch.org/whl/cu129 \
-        --find-links "https://github.com/LMCache/LMCache/releases/expanded_assets/v${LMCACHE_VERSION}-cu129" && \
-    : "requirements.txt pins nixl-cu12 (the CUDA-12 NIXL bindings), installed above. vLLM's" \
-      "NixlConnector (P/D disaggregation, used by MultiRoleInference prefill/decode roles)" \
-      "imports the top-level 'nixl' module (nixl._api), which nixl-cu12 does NOT provide" \
-      "(it ships 'nixl_cu12'/'nixl_ep_cu12'). Install the matching pure-python 'nixl'" \
-      "dispatcher with --no-deps so it reuses the pinned cu12 bindings rather than also" \
-      "pulling nixl-cu13 (which links libcudart.so.13, absent on this CUDA 12.9 image)." \
-      "Without the dispatcher, prefill/decode pods crash at engine init with 'NIXL is not available'." && \
-    NIXL_VERSION=$(grep 'nixl-cu12==' /workspace/requirements.txt | cut -d'=' -f3 | tr -d ' ') && \
-    uv pip install --system -q --no-deps "nixl==${NIXL_VERSION}" && \
+        --extra-index-url https://download.pytorch.org/whl/cu130 \
+        --find-links /tmp/cuda13-wheels && \
+    pip3 check && \
+    python3 /tmp/check_cuda13_stack.py && \
+    rm -rf /tmp/cuda13-wheels && \
     pip3 uninstall -y uv && \
     : "Drop files that are unused at runtime: Ray's Java worker jars (KAITO only runs" \
       "Python Ray workers), virtualenv seed wheels for other Python versions, and" \
@@ -95,7 +87,7 @@ COPY presets/workspace/inference/vllm/_workarounds/ /workspace/vllm/_workarounds
 RUN chmod +x /workspace/vllm/export_sas_token_for_streaming.sh
 
 # Runtime CUDA toolkit provisioner. Invoked by the cuda-toolkit-provisioner init
-# container for models that require DeepGEMM (nvcc JIT), to install cuda-toolkit-12-9
+# container for models that require DeepGEMM (nvcc JIT), to install cuda-toolkit-13-0
 # into a node hostPath for runtimes that JIT-compile with nvcc.
 COPY docker/presets/models/tfs/cuda-provision.sh /workspace/cuda-provision.sh
 RUN chmod +x /workspace/cuda-provision.sh

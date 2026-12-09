@@ -776,6 +776,9 @@ func (c *WorkspaceReconciler) applyInference(ctx context.Context, wObj *kaitov1b
 					"deployedImage", inference.ContainerImage(existingObj),
 					"desiredImage", inference.ContainerImage(desiredStatefulSet))
 			}
+			if err := preserveDeployedCUDAToolkit(existingObj, desiredStatefulSet); err != nil {
+				return err
+			}
 			preserveDeployedImages(existingObj, desiredStatefulSet)
 		}
 	}
@@ -1646,13 +1649,14 @@ func (c *WorkspaceReconciler) resetBenchmarkOnUpgrade(ctx context.Context, wObj 
 		})
 }
 
-// RuntimeMetadataConfig returns the serving runtime metadata (engine, engine
+// RuntimeMetadataConfig returns the selected catalog runtime metadata (engine, engine
 // version, quantization) as a Metric.Config map, so external systems (e.g. a
-// portal) can read it. Shared by the Workspace and InferenceSet controllers.
-func RuntimeMetadataConfig(runtimeName pkgmodel.RuntimeName, presetName string) map[string]string {
+// portal) can read it. This is not a measurement of a retained or custom image.
+// Shared by the Workspace and InferenceSet controllers.
+func RuntimeMetadataConfig(runtimeName pkgmodel.RuntimeName, presetName string, baseImage pkgmodel.Metadata) map[string]string {
 	return map[string]string{
 		ConfigKeyEngine:        string(runtimeName),
-		ConfigKeyEngineVersion: inference.GetBaseRuntimeVersion(runtimeName),
+		ConfigKeyEngineVersion: inference.GetBaseRuntimeVersion(runtimeName, baseImage),
 		ConfigKeyQuantization:  inference.GetPresetQuantization(presetName),
 	}
 }

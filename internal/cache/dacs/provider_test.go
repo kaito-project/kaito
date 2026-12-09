@@ -805,3 +805,68 @@ func TestIsReady_APICallVolume(t *testing.T) {
 		})
 	}
 }
+
+func TestParseDiscoveryEndpointAndDefaults(t *testing.T) {
+	cases := []struct {
+		name      string
+		endpoint  string
+		wantName  string
+		wantNS    string
+		wantOK    bool
+		wantCache string
+		wantSpace string
+	}{
+		{
+			name:      "standard cluster DNS with port",
+			endpoint:  "my-cache-discovery.kube-system.svc.cluster.local:9065",
+			wantName:  "my-cache",
+			wantNS:    "kube-system",
+			wantOK:    true,
+			wantCache: "my-cache",
+			wantSpace: "kube-system",
+		},
+		{
+			name:      "short service.namespace without port",
+			endpoint:  "cache-a-discovery.dacs-ns",
+			wantName:  "cache-a",
+			wantNS:    "dacs-ns",
+			wantOK:    true,
+			wantCache: "cache-a",
+			wantSpace: "dacs-ns",
+		},
+		{
+			name:      "missing discovery suffix falls back to defaults",
+			endpoint:  "cache-service.kube-system.svc.cluster.local",
+			wantOK:    false,
+			wantCache: defaultCacheName,
+			wantSpace: defaultCacheNamespace,
+		},
+		{
+			name:      "single label without namespace falls back to defaults",
+			endpoint:  "cache-sample-discovery",
+			wantOK:    false,
+			wantCache: defaultCacheName,
+			wantSpace: defaultCacheNamespace,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotName, gotNS, gotOK := parseDiscoveryEndpoint(tc.endpoint)
+			if gotName != tc.wantName || gotNS != tc.wantNS || gotOK != tc.wantOK {
+				t.Fatalf("parseDiscoveryEndpoint(%q) = (%q, %q, %v), want (%q, %q, %v)",
+					tc.endpoint, gotName, gotNS, gotOK, tc.wantName, tc.wantNS, tc.wantOK)
+			}
+
+			cfg := DefaultConfig()
+			cfg.DiscoveryEndpoint = tc.endpoint
+			p := New(nil, cfg)
+			if got := p.cacheName(); got != tc.wantCache {
+				t.Errorf("cacheName() = %q, want %q", got, tc.wantCache)
+			}
+			if got := p.cacheNamespace(); got != tc.wantSpace {
+				t.Errorf("cacheNamespace() = %q, want %q", got, tc.wantSpace)
+			}
+		})
+	}
+}

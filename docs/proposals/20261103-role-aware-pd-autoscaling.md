@@ -137,17 +137,9 @@ MRI normalizes either input into existing `scaledobject.kaito.sh/*` keys on **ch
 
 ## Key Behaviors
 
-### Policy Updates and Ownership
-
-Policy changes must propagate continuously, not only when children are created. For example, changing prefill's maximum from 8 to 12 updates its child annotation, ScaledObject and HPA without affecting decode or resetting replicas.
-
-Watch metadata-only changes as well as spec changes. Reconcile owned resources in place, remove stale managed settings, preserve unrelated metadata, and report pending/degraded status when the latest policy has not converged. Do not adopt or delete manually managed autoscalers. Disabling autoscaling requires an explicit fixed/external ownership handoff and cleanup of the owned ScaledObject/HPA before the replacement writer starts.
-
-### Scaling Signals and Safety
-
-- **Metrics:** read each role's actual engine endpoint and aggregate per Workspace, not per worker/GPU. Require fresh, complete coverage; missing or invalid data is not zero load and must not trigger scale-down. Native engine gauges do not include router-only backlog.
-- **Decisions:** scale up above the upper threshold once existing desired capacity is ready; request stabilized scale-down below the lower threshold; otherwise hold. Respect positive bounds and scaler rate limits.
-- **Safe removal:** before deleting a selected Workspace, stop new assignments and confirm its accepted requests, active generation and KV transfers have completed. The InferenceSet controller coordinates this with the router/engine. Missing acknowledgment or a drain timeout keeps the Workspace running; a changed replica target must be rechecked before deletion. Cooldowns, PDBs and termination grace alone are insufficient. Enable downscale only after this integration is tested; observation or scale-up-only operation can come first.
+- **Policy updates and ownership:** continuously apply each role's policy changes, including annotation-only edits, without affecting other roles. Keep one replica writer; release the old writer before switching ownership, without taking over manually managed autoscalers.
+- **Scaling decisions:** use fresh, complete per-Workspace metrics. Scale up above the upper threshold when existing desired capacity is ready, scale down below the lower threshold with stabilization, and otherwise hold, within configured bounds/rate limits. Missing or invalid metrics must not trigger scale-down.
+- **Safe scale-down:** before deleting a Workspace, stop new assignments, confirm active requests and KV transfers have completed, and recheck that removal is still needed. If draining cannot be confirmed, keep it running. Enable downscale only after the serving integration is tested.
 
 ## API and Compatibility Requirements
 

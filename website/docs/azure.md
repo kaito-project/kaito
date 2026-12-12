@@ -213,7 +213,7 @@ These node classes are defined in the KAITO workspace Helm chart under `karpente
 
 | NodeClass name | Image family | OS disk size | Default |
 | --- | --- | --- | --- |
-| `image-family-ubuntu` | `Ubuntu2204` | 300 GB | ✅ yes |
+| `image-family-ubuntu` | `Ubuntu2404` | 300 GB | ✅ yes |
 | `image-family-azure-linux` | `AzureLinux` | 300 GB | no |
 
 The default node class is the entry labeled `karpenter.kaito.sh/default: "true"` (i.e. `image-family-ubuntu`). Any `Workspace` that does not select a node class uses it.
@@ -255,7 +255,7 @@ karpenterProviders:
       - name: image-family-ubuntu
         default: true
         spec:
-          imageFamily: Ubuntu2204
+          imageFamily: Ubuntu2404
           osDiskSizeGB: 300
       - name: image-family-azure-linux
         spec:

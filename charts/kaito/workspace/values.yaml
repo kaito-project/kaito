@@ -72,7 +72,7 @@ karpenterProviders:
       - name: "image-family-ubuntu"
         default: true
         spec:
-          imageFamily: "Ubuntu2204"
+          imageFamily: "Ubuntu2404"
           osDiskSizeGB: 300
           gpu:
             mode: "Driver"

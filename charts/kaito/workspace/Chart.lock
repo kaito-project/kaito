@@ -4,12 +4,12 @@ dependencies:
   version: 2.19.1
 - name: gpu-feature-discovery
   repository: https://nvidia.github.io/k8s-device-plugin
-  version: 0.20.1
+  version: 0.20.2
 - name: local-csi-driver
   repository: oci://localcsidriver.azurecr.io/acstor/charts
   version: 0.4.4
 - name: productionstack
   repository: oci://mcr.microsoft.com/aks/kaito/helm
   version: 0.5.4
-digest: sha256:40d474505876b859fbd7c16103a15e1d387894716df337ed7d331647158eebf6
-generated: "2026-12-07T22:21:30.91126295Z"
+digest: sha256:b1e3b7ce58045b3fd19e13695f428d65caafcda6c097b1aee1fe52af21543c35
+generated: "2026-12-12T06:07:03.49142243Z"

@@ -1,7 +1,7 @@
 dependencies:
 - name: flux2
   repository: https://fluxcd-community.github.io/helm-charts
-  version: 2.19.1
+  version: 2.20.0
 - name: gpu-feature-discovery
   repository: https://nvidia.github.io/k8s-device-plugin
   version: 0.20.1
@@ -11,5 +11,5 @@ dependencies:
 - name: productionstack
   repository: oci://mcr.microsoft.com/aks/kaito/helm
   version: 0.5.4
-digest: sha256:40d474505876b859fbd7c16103a15e1d387894716df337ed7d331647158eebf6
-generated: "2026-12-07T22:21:30.91126295Z"
+digest: sha256:6d76f408461e1991b30e8e00ea4d5a6032258e810a275a57a7221776611f939e
+generated: "2026-12-12T06:07:04.521575225Z"

@@ -37,7 +37,7 @@ MultiRoleInference: per-role policy
 | InferenceSet controller | Create/remove Workspaces and coordinate safe scale-down with the serving layer. |
 | Router / Endpoint Picker | Route requests and stop new assignments to a draining Workspace; never write replica counts. |
 
-**Only one component may write a role's replicas.** Fixed roles remain MRI-controlled; autoscaled roles omit `replicas` and give control to the HPA. Existing externally managed roles retain explicit external intent (`scaledobject.kaito.sh/external-roles` for Options #1/#2, typed `scaling.mode: External` for Option #3), rather than treating a missing policy as permission for another writer. Changing ownership requires the old writer to release control first.
+**Only one component may write a role's replicas.** Fixed roles remain MRI-controlled; autoscaled roles omit `replicas` and give control to the HPA. Existing externally managed roles retain their existing explicit external intent (`scaledobject.kaito.sh/external-roles`), rather than treating a missing policy as permission for another writer. Option #3 introduces no separate ownership-mode field; a typed scaling policy must not conflict with recognized external management. Changing ownership requires the old writer to release control first.
 
 All three options retain the same child annotation → ScaledObject → HPA scaling architecture and differ only in the MRI-facing configuration format and its parsing/translation. Select **one** as the supported MRI input; do not combine them or rely on precedence rules. Option #3 is an additional design choice, not an implemented feature.
 
@@ -130,7 +130,7 @@ spec:
 
 Add a typed `spec.roles[].scaling` object instead of exposing scaler annotation keys or serialized YAML to MRI users. The **MRI controller translates this object into the existing `scaledobject.kaito.sh/*` annotations on each child InferenceSet**. The existing annotation-based autoscaling path consumes those annotations exactly as before. There is no `InferenceSet.spec.scaling` addition and no typed-policy input for the scaler.
 
-The following fields and enum values are **proposed MRI API additions, not currently supported configuration**. Implementing this option requires MRI API/CRD/admission changes and MRI-controller translation, not changes to the InferenceSet API or autoscaling functionality. Reuse the existing metric semantics and validation; the structured representation is not a new autoscaling algorithm.
+The following fields are **proposed MRI API additions, not currently supported configuration**. Implementing this option requires MRI API/CRD/admission changes and MRI-controller translation, not changes to the InferenceSet API or autoscaling functionality. Reuse the existing metric semantics and validation; the structured representation is not a new autoscaling algorithm.
 
 ```yaml
 apiVersion: kaito.sh/v1alpha1
@@ -147,7 +147,6 @@ spec:
   - type: prefill
     instanceType: Standard_NC24ads_A100_v4
     scaling:
-      mode: Auto
       minReplicas: 1
       maxReplicas: 8
       metric:
@@ -158,7 +157,6 @@ spec:
   - type: decode
     instanceType: Standard_NC24ads_A100_v4
     scaling:
-      mode: Auto
       minReplicas: 2
       maxReplicas: 16
       metric:
@@ -168,15 +166,18 @@ spec:
         scaleDownThreshold: 4
 ```
 
-Use one metric object because this proposal supports one gauge per role. Numeric bounds and thresholds are schema-validated values, not strings; enforce the same effective policy as the other options. A proposed `scaling.mode` makes replica ownership explicit while retaining the existing role `replicas` field:
+Use one metric object because this proposal supports one gauge per role. Numeric bounds and thresholds are schema-validated values, not strings; enforce the same effective policy as the other options. **Presence of a valid `scaling` object enables autoscaling; no `mode` or separate enable flag is needed.** The existing role `replicas` field remains the fixed-count input, and the two fields are mutually exclusive.
 
-| Mode | MRI role configuration | Replica writer |
-| --- | --- | --- |
-| `Fixed` | `replicas: N`; no Auto policy fields | MRI controller |
-| `Auto` | Omit `replicas`; require `minReplicas`, `maxReplicas` and `metric` | HPA created through the managed ScaledObject |
-| `External` | Omit `replicas` and Auto policy fields; explicit external-management intent | External autoscaler/controller |
+| MRI role configuration | Behavior / replica writer |
+| --- | --- |
+| Valid `scaling`; no `replicas` | Enable managed autoscaling through the existing annotations; HPA writes child replicas |
+| No `scaling`; explicit `replicas: N` | Existing fixed-count behavior; MRI writes replicas, subject to safe ownership handoff |
+| Neither field present | Preserve existing default/ownership behavior; new fixed roles default to one, while recognized externally managed roles retain external ownership |
+| Both `scaling` and explicit `replicas` present | Admission rejects the configuration; do not silently ignore `replicas` or treat it as an initial count |
 
-For new fixed roles, preserve the existing default of one when no count is supplied. During migration, absence of `scaling` must preserve recognized existing ownership rather than silently convert an externally managed role to fixed replicas. Option #3 uses typed `External` intent, not the `scaledobject.kaito.sh/external-roles` input used by the annotation options. Do not silently accept both as competing ownership declarations.
+Reject an empty `scaling: {}` or an incomplete/invalid policy; presence alone is not sufficient without valid bounds and a metric. When `scaling` is present, neither schema nor admission may inject `replicas: 1`. The persisted object must keep replicas unset, and the MRI reconciler must not write an HPA-owned desired count.
+
+Deleting `scaling` is an ownership transition, not permission to immediately reset replicas to the default one. A transition from managed autoscaling back to MRI-controlled fixed replicas must specify the target `replicas` in the same update; do not let defaulting invent that target. Remove only MRI-owned managed policy, wait for the old autoscaler/HPA to release ownership, then apply the requested fixed count. If transferring to an existing external manager instead, preserve its explicit intent and coordinate the same single-writer handoff. Merely omitting `scaling` never opts into external management.
 
 ```text
 MRI.spec.roles[].scaling                 user-owned typed role policy
@@ -187,19 +188,19 @@ MRI.spec.roles[].scaling                 user-owned typed role policy
   → child InferenceSet /scale → Workspaces
 ```
 
-Users configure the MRI, not a second independent policy on its children. Reconcile the MRI-owned child annotations to the parent policy, preserve unrelated metadata and report conflicts; do not continually reset an Auto child's desired replicas to `minReplicas`. Establish initial capacity during activation while enforcing single-writer ownership. This design does not move autoscaling decisions or ScaledObject ownership into the MRI controller and does not require an MRI `/scale` endpoint.
+Users configure the MRI, not a second independent policy on its children. Reconcile the MRI-owned child annotations to the parent policy, preserve unrelated metadata and report conflicts; do not continually reset an autoscaled child's desired replicas to `minReplicas`. Establish initial capacity during activation while enforcing single-writer ownership. This design does not move autoscaling decisions or ScaledObject ownership into the MRI controller and does not require an MRI `/scale` endpoint.
 
 **Annotation projection is the intended Option #3 implementation, not a temporary adapter.** The MRI controller serializes the typed policy into the same effective child annotations produced by Options #1/#2:
 
 | MRI input (`scaling`) | Existing child annotation / serialized metric |
 | --- | --- |
-| `mode: Auto` | `scaledobject.kaito.sh/auto-provision: "true"` |
+| Valid `scaling` object present | `scaledobject.kaito.sh/auto-provision: "true"` |
 | `minReplicas` / `maxReplicas` | `scaledobject.kaito.sh/min-replicas` / `max-replicas`, encoded as strings |
 | `metric.name` | `name` in the single-element list serialized in `scaledobject.kaito.sh/metrics` |
 | `metric.type: Gauge` | Existing metric `type: gauge` |
 | `metric.scaleUpThreshold` / `scaleDownThreshold` | Existing numeric `upthreshold` / `downthreshold` |
 
-`Fixed`/`External` describe MRI replica ownership, not new InferenceSet modes. Do not emit managed-auto-provision policy for those roles; coordinate removal of only MRI-owned managed policy during handoff, leaving external/manual resources alone. The scaler receives no new fields, annotation keys, enum values or threshold semantics.
+Without a managed scaling policy, do not emit managed-auto-provision annotations; coordinate removal of only MRI-owned managed policy during handoff, leaving external/manual resources alone. The scaler receives no new fields, annotation keys, enum values or threshold semantics.
 
 ### Common Effective Policy
 
@@ -220,11 +221,11 @@ For all three options, MRI normalizes the selected input into existing `scaledob
 
 ## API and Compatibility Requirements
 
-- Validate the complete policy before projection: known unique roles, consistent opt-in, no competing replica writer, positive ordered replica bounds, and one gauge with finite nonnegative lower threshold strictly below the upper threshold. For Options #1/#2 these are `1 <= min-replicas <= max-replicas` and `0 <= downthreshold < upthreshold`; Option #3 uses the equivalent typed `minReplicas`/`maxReplicas` and `scaleDownThreshold`/`scaleUpThreshold`. Enforce its mode-specific required/forbidden fields and reject Auto/External roles with explicit replicas. Invalid updates must not partially apply or implicitly disable autoscaling. Reuse scaler validation/defaults instead of introducing a second tuning model.
-- Align base and Helm CRDs with **mode-aware mutating admission**: managed/external roles must keep omitted replicas nil after API-server persistence; new fixed roles retain the legacy default one. Remove the unconditional role default and preserve existing ownership during migration. Option #1 needs this shared defaulting work too.
+- Validate the complete policy before projection: known unique roles, consistent opt-in, no competing replica writer, positive ordered replica bounds, and one gauge with finite nonnegative lower threshold strictly below the upper threshold. For Options #1/#2 these are `1 <= min-replicas <= max-replicas` and `0 <= downthreshold < upthreshold`; Option #3 uses the equivalent typed `minReplicas`/`maxReplicas` and `scaleDownThreshold`/`scaleUpThreshold`. For Option #3, require complete bounds and a metric, reject empty `scaling`, and enforce mutual exclusion between `scaling` and explicit `replicas`. Reject policy that conflicts with recognized external ownership; do not silently select a replica writer. Invalid updates must not partially apply or implicitly disable autoscaling. Reuse scaler validation/defaults instead of introducing a second tuning model.
+- Align base and Helm CRDs with **policy- and ownership-aware mutating admission**: managed/external roles must keep omitted replicas nil after API-server persistence; new fixed roles retain the legacy default one. In Option #3, valid `scaling` prevents replica defaulting; an update removing it to return to fixed replicas requires an explicit target count rather than an injected default. Remove the unconditional role default and preserve existing ownership during migration. Option #1 needs this shared defaulting work too.
 - Expose per-role ownership, policy convergence, scaling readiness and blocked-drain state through status. Detailed status fields and drain protocol belong in the implementation design, not this proposal's core API decision.
 - Keep standalone InferenceSet behavior, existing fixed MRI behavior and the child `/scale` interface compatible. No new resource kind or MRI `/scale` is needed.
-- Before a KAITO downgrade, release autoscaler/external ownership and persist explicit fixed counts while the compatible controller is still running. External mode is not a safe legacy downgrade target because old schema defaults can turn nil into one. A scaler-only rollback must also release its HPA before another writer takes over.
+- Before a KAITO downgrade, release autoscaler/external ownership and persist explicit fixed counts while the compatible controller is still running. External ownership is not a safe legacy downgrade target because old schema defaults can turn nil into one. A scaler-only rollback must also release its HPA before another writer takes over.
 
 ## Implementation To-do
 
@@ -232,7 +233,7 @@ Select one MRI configuration option before implementation. The common work below
 
 ### Common Work
 
-- [ ] **KAITO MRI API/admission, CRDs and Helm chart:** validate the complete policy and replica ownership; align mode-aware defaulting across the MRI schema and admission so persisted Auto/external role replicas remain nil and fixed roles retain compatible defaults. Update MRI-generated code and status as needed; do not change the InferenceSet schema or `/scale` interface.
+- [ ] **KAITO MRI API/admission, CRDs and Helm chart:** validate the complete policy and replica ownership; align policy- and ownership-aware defaulting across the MRI schema and admission so persisted autoscaled/external role replicas remain nil and fixed roles retain compatible defaults. Update MRI-generated code and status as needed; do not change the InferenceSet schema or `/scale` interface.
 - [ ] **KAITO MRI controller:** continuously reconcile each role's existing child annotations, including updates/removals, without affecting other roles or overwriting HPA-owned replicas. Preserve unrelated metadata, coordinate single-writer handoffs and report role status.
 - [ ] **Existing autoscaling integration:** verify that annotated MRI children can reach the existing scaler reconciliation path. The currently documented MRI-child exclusion is an integration prerequisite to resolve explicitly, not a reason to add a new policy reader or redesign autoscaling. Any required child opt-in/watch wiring must preserve standalone InferenceSet behavior and the existing annotation, metric, ScaledObject/HPA and replica semantics; report unsupported integration instead of claiming annotations alone enable an excluded child.
 - [ ] **Existing runtime safety:** validate the readiness, metric coverage, ownership and drain prerequisites described above against the existing runtime. Do not introduce a new InferenceSet/scaler algorithm or drain implementation as part of the MRI API adapter; if a required safety capability is unavailable, hold downscale and track that work separately.
@@ -245,7 +246,7 @@ Select one MRI configuration option before implementation. The common work below
 | --- | --- |
 | **Option #1** | Parse top-level role-map annotations; watch annotation-only edits; normalize each role into child annotations. Test that the parent gate does not opt in unlisted roles. Do not add a role annotations/scaling field for this input. |
 | **Option #2** | Add optional `spec.roles[].annotations` to the MRI API/CRDs and generated code; validate supported scaling keys and serialized metrics; project to child annotations. Test role-local updates/removals and preservation of unrelated metadata. |
-| **Option #3** | Add typed MRI role `scaling` to the MRI API/CRDs, generated code and mode-aware admission. Implement deterministic MRI-controller serialization into the existing child annotations. Test `Fixed`/`Auto`/`External` exclusivity, numeric/string and `Gauge`/`gauge` conversion, metric serialization, updates/removals and ownership handoffs. Do not add InferenceSet fields or alter the existing autoscaling functionality. |
+| **Option #3** | Add typed MRI role `scaling` to the MRI API/CRDs, generated code and policy-aware admission. Enable autoscaling through the presence of a valid policy, without a mode field; reject `scaling` plus explicit `replicas` and empty/incomplete policies. Implement deterministic MRI-controller serialization into the existing child annotations. Test policy-presence/defaulting behavior, explicit target counts on return to fixed replicas, numeric/string and `Gauge`/`gauge` conversion, metric serialization, updates/removals and ownership handoffs. Do not add InferenceSet fields or alter the existing autoscaling functionality. |
 
 For Option #3, there is only one downstream format: the existing InferenceSet annotations. Standalone InferenceSets keep their current API and behavior without migration. Reject competing MRI policy inputs instead of defining precedence between typed MRI policy and the other MRI options. Upgrade the MRI CRD/admission/controller together before enabling the new MRI fields; the scaler does not need a typed-policy reader or an InferenceSet schema upgrade.
 

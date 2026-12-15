@@ -488,7 +488,7 @@ entries:
       artifacthub.io/prerelease: "false"
     apiVersion: v2
     appVersion: 0.13.1
-    created: "2026-12-08T04:53:06.124357516Z"
+    created: "2026-12-15T23:14:00.567958073Z"
     dependencies:
     - condition: featureGates.gatewayAPIInferenceExtension
       name: flux2
@@ -507,7 +507,7 @@ entries:
       repository: oci://mcr.microsoft.com/aks/kaito/helm
       version: 0.5.4
     description: A Helm chart to install AI Toolchain Operator Workspace
-    digest: d20941280c442f27f631ad0c3d9083bc948e6e86c42dd15e9d896f780d2171eb
+    digest: 1152845d8a06fcf0de7c7f14539b7f650dcd42ff9a3c5a40bf38f52ff5e89e0c
     home: https://github.com/kaito-project/kaito
     maintainers:
     - email: vrgf2003@gmail.com
@@ -1771,4 +1771,4 @@ entries:
     urls:
     - https://kaito-project.github.io/kaito/charts/kaito/workspace-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-08T05:16:43.922567354Z"
+generated: "2026-12-15T23:14:00.553763231Z"

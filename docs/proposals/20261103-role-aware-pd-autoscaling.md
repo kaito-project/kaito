@@ -4,7 +4,7 @@ authors:
   - "@andyzhangx"
 reviewers: []
 creation-date: 2026-11-03
-last-updated: 2026-12-14
+last-updated: 2026-12-15
 status: provisional
 see-also:
   - 20250918-introduce_inferenceset_autoscaling.md
@@ -17,7 +17,7 @@ see-also:
 
 Scale prefill and decode independently because their workloads and capacity requirements differ. Users configure each role on `MultiRoleInference` (MRI), while KAITO and KEDA manage the corresponding child resources.
 
-One replica is one **Workspace**, which may span multiple GPUs/nodes. This design supports positive replica bounds and one native gauge per role. Scale-to-zero, node scaling and additional scaling signals are out of scope.
+One replica is one **Workspace**, which may span multiple GPUs/nodes. This design supports positive replica bounds and one metric per role, using the existing scaler-supported gauge or histogram type. Scale-to-zero, node scaling, multiple metrics per role and additional metric types are out of scope.
 
 **Preserve existing InferenceSet autoscaling functionality.** All three options terminate in the existing child InferenceSet annotations. Option #3 adds a typed MRI-facing API and MRI-controller translation only: no new InferenceSet scaling fields, CRD changes, typed-policy reader, or changes to the existing scaler/ScaledObject/HPA policy semantics.
 
@@ -43,7 +43,7 @@ All three options retain the same child annotation → ScaledObject → HPA scal
 
 ## Configuration Options
 
-The examples use the same workload and effective scaling policy. Values are illustrative, not defaults. For roles with autoscaling enabled, leave replicas unset so the HPA—not the MRI controller—controls the replica count.
+The three main examples use the same workload and effective gauge-based scaling policy; the Histogram variant below illustrates an alternative metric. Values are illustrative, not defaults. For roles with autoscaling enabled, leave replicas unset so the HPA—not the MRI controller—controls the replica count.
 
 ### Option #1: Top-Level Role Policy
 
@@ -166,7 +166,33 @@ spec:
         scaleDownThreshold: 4
 ```
 
-Use one metric object because this proposal supports one gauge per role. Numeric bounds and thresholds are schema-validated values, not strings; enforce the same effective policy as the other options. **Presence of a valid `scaling` object enables autoscaling.** The existing role `replicas` field remains the fixed-count input, and the two fields are mutually exclusive.
+Use one metric object per role, with `metric.type` set to **`Gauge` or `Histogram`**. MRI translates the type to the existing annotation value; it does not collect metrics, calculate window averages or implement a new scaling algorithm. Numeric bounds and thresholds are schema-validated values, not strings; enforce the same effective policy as the other options. **Presence of a valid `scaling` object enables autoscaling.** The existing role `replicas` field remains the fixed-count input, and the two fields are mutually exclusive.
+
+For `Histogram`, optional **`metric.metricCacheWindow`** is a positive integer window duration in **seconds**, mapped to the existing metric's `metriccachewindow`. If omitted, omit the annotation field and let the existing scaler apply its default (**300 seconds** today). Reject this field for `Gauge`; do not silently ignore it. The existing scaler derives a windowed mean as **delta sum / delta count**, not a percentile such as P95/P99. Threshold units follow the metric: a histogram of seconds uses thresholds in seconds.
+
+For example, replace the prefill role's `scaling.metric` in the main Option #3 example with this proposed Histogram variant, retaining its replica bounds and leaving decode unchanged:
+
+```yaml
+# Alternative spec.roles[prefill].scaling.metric; not a complete manifest.
+name: vllm:request_queue_time_seconds
+type: Histogram
+scaleUpThreshold: 30
+scaleDownThreshold: 1
+metricCacheWindow: 300
+```
+
+The MRI controller serializes that metric into the existing child InferenceSet annotation (the opt-in and replica-bound annotations remain as in the main example):
+
+```yaml
+scaledobject.kaito.sh/metrics: |
+  - name: vllm:request_queue_time_seconds
+    type: histogram
+    upthreshold: 30
+    downthreshold: 1
+    metriccachewindow: 300
+```
+
+Options #1/#2 can express the same alternative using the existing lowercase `histogram` type and `metriccachewindow` field in their serialized metric. The three main Gauge examples remain equivalent; this variant is a different policy, not an additional simultaneous metric.
 
 | MRI role configuration | Behavior / replica writer |
 | --- | --- |
@@ -197,14 +223,15 @@ Users configure the MRI, not a second independent policy on its children. Reconc
 | Valid `scaling` object present | `scaledobject.kaito.sh/auto-provision: "true"` |
 | `minReplicas` / `maxReplicas` | `scaledobject.kaito.sh/min-replicas` / `max-replicas`, encoded as strings |
 | `metric.name` | `name` in the single-element list serialized in `scaledobject.kaito.sh/metrics` |
-| `metric.type: Gauge` | Existing metric `type: gauge` |
+| `metric.type: Gauge` / `Histogram` | Existing metric `type: gauge` / `histogram`, respectively |
 | `metric.scaleUpThreshold` / `scaleDownThreshold` | Existing numeric `upthreshold` / `downthreshold` |
+| `metric.metricCacheWindow` (Histogram only) | Existing numeric `metriccachewindow`, in seconds; omit when unset to preserve the scaler default |
 
 Without a managed scaling policy, do not emit managed-auto-provision annotations; coordinate removal of only MRI-owned managed policy during handoff, leaving external/manual resources alone. The scaler receives no new fields, annotation keys, enum values or threshold semantics.
 
 ### Common Effective Policy
 
-All three examples produce the same workload configuration and effective scaling policy:
+The three main Gauge examples produce the same workload configuration and effective scaling policy:
 
 | Child InferenceSet / ScaledObject target | Workspace bounds | Gauge | Up / down thresholds |
 | --- | --- | --- | --- |
@@ -221,7 +248,8 @@ For all three options, MRI normalizes the selected input into existing `scaledob
 
 ## API and Compatibility Requirements
 
-- Validate the complete policy before projection: known unique roles, consistent opt-in, no competing replica writer, positive ordered replica bounds, and one gauge with finite nonnegative lower threshold strictly below the upper threshold. For Options #1/#2 these are `1 <= min-replicas <= max-replicas` and `0 <= downthreshold < upthreshold`; Option #3 uses the equivalent typed `minReplicas`/`maxReplicas` and `scaleDownThreshold`/`scaleUpThreshold`. For Option #3, require complete bounds and a metric, reject empty `scaling`, and enforce mutual exclusion between `scaling` and explicit `replicas`. Reject policy that conflicts with recognized external ownership; do not silently select a replica writer. Invalid updates must not partially apply or implicitly disable autoscaling. Reuse scaler validation/defaults instead of introducing a second tuning model.
+- Validate the complete policy before projection: known unique roles, consistent opt-in, no competing replica writer, positive ordered replica bounds, and one supported metric with finite nonnegative lower threshold strictly below the upper threshold. For Options #1/#2 these are `1 <= min-replicas <= max-replicas` and `0 <= downthreshold < upthreshold`; Option #3 uses the equivalent typed `minReplicas`/`maxReplicas` and `scaleDownThreshold`/`scaleUpThreshold`. For Option #3, require complete bounds and a metric, reject empty `scaling`, and enforce mutual exclusion between `scaling` and explicit `replicas`. Reject policy that conflicts with recognized external ownership; do not silently select a replica writer. Invalid updates must not partially apply or implicitly disable autoscaling. Reuse scaler validation/defaults instead of introducing a second tuning model.
+- **Metric types and windows:** accept only `gauge` / `histogram` in Options #1/#2 and `Gauge` / `Histogram` in Option #3. A supplied histogram window (`metriccachewindow` or typed `metricCacheWindow`) must be a positive integer number of seconds; omit it when unset to retain existing scaler defaulting. Reject a window on a gauge and unsupported types such as Counter/Summary. Use the existing gauge and histogram aggregation behavior; MRI only validates/translates policy, and does not add percentile, multi-metric or aggregation-override APIs.
 - Align base and Helm CRDs with **policy- and ownership-aware mutating admission**: managed/external roles must keep omitted replicas nil after API-server persistence; new fixed roles retain the legacy default one. In Option #3, valid `scaling` prevents replica defaulting; an update removing it to return to fixed replicas requires an explicit target count rather than an injected default. Remove the unconditional role default and preserve existing ownership during migration. Option #1 needs this shared defaulting work too.
 - Expose per-role ownership, policy convergence, scaling readiness and blocked-drain state through status. Detailed status fields and drain protocol belong in the implementation design, not this proposal's core API decision.
 - Keep standalone InferenceSet behavior, existing fixed MRI behavior and the child `/scale` interface compatible. No new resource kind or MRI `/scale` is needed.
@@ -237,7 +265,7 @@ Select one MRI configuration option before implementation. The common work below
 - [ ] **KAITO MRI controller:** continuously reconcile each role's existing child annotations, including updates/removals, without affecting other roles or overwriting HPA-owned replicas. Preserve unrelated metadata, coordinate single-writer handoffs and report role status.
 - [ ] **Existing autoscaling integration:** verify that annotated MRI children can reach the existing scaler reconciliation path. The currently documented MRI-child exclusion is an integration prerequisite to resolve explicitly, not a reason to add a new policy reader or redesign autoscaling. Any required child opt-in/watch wiring must preserve standalone InferenceSet behavior and the existing annotation, metric, ScaledObject/HPA and replica semantics; report unsupported integration instead of claiming annotations alone enable an excluded child.
 - [ ] **Existing runtime safety:** validate the readiness, metric coverage, ownership and drain prerequisites described above against the existing runtime. Do not introduce a new InferenceSet/scaler algorithm or drain implementation as part of the MRI API adapter; if a required safety capability is unavailable, hold downscale and track that work separately.
-- [ ] **Tests:** cover MRI persisted defaults with base/Helm installs, role-isolated annotation updates, invalid-policy rejection, preservation of unrelated metadata, ownership handoffs and equivalence with existing InferenceSet annotation inputs. Verify that standalone InferenceSet autoscaling remains unchanged.
+- [ ] **Tests:** cover MRI persisted defaults with base/Helm installs, role-isolated annotation updates, invalid-policy rejection, preservation of unrelated metadata, ownership handoffs and equivalence with existing InferenceSet annotation inputs for both gauge and histogram metrics, including window omission/defaults and invalid type/window combinations. Verify that standalone InferenceSet autoscaling remains unchanged.
 - [ ] **Deployment and user documentation:** document compatible integration versions, the selected MRI configuration format, rollout order and safe downgrade.
 
 ### Option-Specific Work
@@ -246,7 +274,7 @@ Select one MRI configuration option before implementation. The common work below
 | --- | --- |
 | **Option #1** | Parse top-level role-map annotations; watch annotation-only edits; normalize each role into child annotations. Test that the parent gate does not opt in unlisted roles. Do not add a role annotations/scaling field for this input. |
 | **Option #2** | Add optional `spec.roles[].annotations` to the MRI API/CRDs and generated code; validate supported scaling keys and serialized metrics; project to child annotations. Test role-local updates/removals and preservation of unrelated metadata. |
-| **Option #3** | Add typed MRI role `scaling` to the MRI API/CRDs, generated code and policy-aware admission. Enable autoscaling through the presence of a valid policy; reject `scaling` plus explicit `replicas` and empty/incomplete policies. Implement deterministic MRI-controller serialization into the existing child annotations. Test policy-presence/defaulting behavior, explicit target counts on return to fixed replicas, numeric/string and `Gauge`/`gauge` conversion, metric serialization, updates/removals and ownership handoffs. Do not add InferenceSet fields or alter the existing autoscaling functionality. |
+| **Option #3** | Add typed MRI role `scaling` to the MRI API/CRDs, generated code and policy-aware admission. Enable autoscaling through the presence of a valid policy; reject `scaling` plus explicit `replicas` and empty/incomplete policies. Implement deterministic MRI-controller serialization into the existing child annotations. Test policy-presence/defaulting behavior, explicit target counts on return to fixed replicas, numeric/string and `Gauge`/`gauge` plus `Histogram`/`histogram` conversion, `metricCacheWindow`/`metriccachewindow` serialization and omission, invalid window/type rejection, updates/removals and ownership handoffs. Do not add InferenceSet fields or alter the existing autoscaling functionality. |
 
 For Option #3, there is only one downstream format: the existing InferenceSet annotations. Standalone InferenceSets keep their current API and behavior without migration. Reject competing MRI policy inputs instead of defining precedence between typed MRI policy and the other MRI options. Upgrade the MRI CRD/admission/controller together before enabling the new MRI fields; the scaler does not need a typed-policy reader or an InferenceSet schema upgrade.
 
@@ -257,4 +285,6 @@ Reuse KEDA's existing ScaledObject/HPA integration; none of these options requir
 - [MultiRoleInference P/D proposal](20260424-multiroleinference-pd-disaggregation.md)
 - [InferenceSet autoscaling proposal](20250918-introduce_inferenceset_autoscaling.md)
 - [keda-kaito-scaler configuration](https://github.com/kaito-project/keda-kaito-scaler#multi-metric-example)
+- [Existing gauge/histogram semantics and window default](https://github.com/kaito-project/keda-kaito-scaler/blob/a85699d6a580f7a1af04ead790efa77a78cb1058/README.md#L129-L152)
+- [Existing metric type and aggregation validation](https://github.com/kaito-project/keda-kaito-scaler/blob/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/scaledobject/provisioner.go#L243-L290)
 - [KAITO P/D deployment guide](https://github.com/kaito-project/kaito/blob/main/website/docs/prefill-decode-disaggregation.md)

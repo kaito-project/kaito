@@ -4,7 +4,7 @@ authors:
   - "@andyzhangx"
 reviewers: []
 creation-date: 2026-11-03
-last-updated: 2026-12-15
+last-updated: 2026-12-16
 status: provisional
 see-also:
   - 20250918-introduce_inferenceset_autoscaling.md
@@ -239,6 +239,18 @@ The three main Gauge examples produce the same workload configuration and effect
 | `phi-4-mini-decode` | 2–16 | `vllm:num_requests_running` | 24 / 4 |
 
 For all three options, MRI normalizes the selected input into existing `scaledobject.kaito.sh/*` keys on **child InferenceSet metadata only**, not Workspace/pod annotations. Option #1 converts the role map into each child's own opt-in, bounds and serialized metrics; it never copies the raw map or broadcasts the parent gate. Option #3 converts its typed fields to those same annotations. The scaler continues to read only its existing annotation format; it does not parse the parent MRI or a new child spec field.
+
+### Trade-offs and Recommendation
+
+| MRI input | Advantages | Costs / limitations |
+| --- | --- | --- |
+| **#1: Top-level annotations** | No new policy spec field; lightweight experimental entry point. | Serialized YAML needs custom parsing/validation; policy is separate from roles. Annotation-only edits generally do not advance generation, so watches and policy-convergence reporting must cover them explicitly. |
+| **#2: Role annotations** | Role-local; spec edits advance generation; reuses existing keys. | Still requires an MRI CRD/API addition, while retaining string-based bounds and serialized metrics. |
+| **#3: Typed role scaling** | Discoverable schema, structured diffs and stronger validation; policy and `replicas` exclusivity are explicit. | Requires coordinated MRI CRD/admission/controller upgrades, deterministic annotation serialization and a versioned API contract. |
+
+**Recommend Option #3 for the long-term user API, while retaining annotations as the existing child/scaler interface.** Option #1 suits an experimental API; Option #2 is useful if general role-level metadata is independently needed, but otherwise pays the CRD evolution cost without full typed-policy benefits. Annotations can be validated and become compatibility contracts once published; typed fields do not automatically provide fine-grained field ownership or runtime safety.
+
+All options still need ownership-aware replica defaulting, single-writer handoff, MRI-child scaler integration and safe downscale. None changes scaling performance or requires a new InferenceSet policy API or KEDA behavior. Select one MRI policy source rather than introducing typed/annotation precedence rules.
 
 ## Key Behaviors
 

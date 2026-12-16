@@ -19,7 +19,7 @@ see-also:
 
 Scale prefill and decode independently because their workloads and capacity requirements differ. Users configure each role on `MultiRoleInference` (MRI), while KAITO and KEDA manage the corresponding child resources.
 
-One replica is one **Workspace**, which may span multiple GPUs/nodes. This design supports positive replica bounds and one metric per role, using the existing scaler-supported gauge or histogram type. Scale-to-zero, node scaling, multiple metrics per role and additional metric types are out of scope.
+One replica is one **Workspace**, which may span multiple GPUs/nodes. This design supports positive replica bounds and one metric per role, using the existing scaler-supported gauge or histogram type. Phase 1 excludes scale-to-zero, direct node provisioning/scaling, user-configurable multi-metric policies per role, and metric types beyond the existing Gauge/Histogram semantics. The initial Phase 2 Planner may combine internally defined workload and readiness signal.
 
 **Preserve existing InferenceSet autoscaling functionality.** All three options terminate in the existing child InferenceSet annotations. Option #3 adds a typed MRI-facing API and MRI-controller translation only: no new InferenceSet scaling fields, CRD changes, typed-policy reader, or changes to the existing scaler/ScaledObject/HPA policy semantics.
 

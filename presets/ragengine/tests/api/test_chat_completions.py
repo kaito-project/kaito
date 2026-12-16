@@ -11,6 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import json
 import re
 import textwrap
@@ -139,6 +140,80 @@ async def test_chat_completions_basic_success(mock_get, async_client):
         )
         == 1
     )
+
+
+@pytest.mark.asyncio
+@respx.mock
+@patch("requests.get")
+async def test_concurrent_chat_completions_report_their_own_usage(
+    mock_get, async_client
+):
+    """Each RAG chat reports the token usage of its own LLM call, also when chats overlap."""
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = {
+        "data": [{"id": "mock-model", "max_model_len": 2048}]
+    }
+
+    async def reply(request):
+        # prompt_tokens is the chat's number. Replies arrive in an order other than the
+        # requests', so the LLM calls of different chats overlap.
+        n = int(re.search(r"chat-(\d+)", request.content.decode()).group(1))
+        await asyncio.sleep((n * 7 % 20) * 0.002)
+        return httpx.Response(
+            200,
+            json={
+                "id": f"chatcmpl-{n}",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": "mock-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Answer."},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": n,
+                    "completion_tokens": 1,
+                    "total_tokens": n + 1,
+                },
+            },
+        )
+
+    respx.post("http://localhost:5000/v1/chat/completions").mock(side_effect=reply)
+
+    response = await async_client.post(
+        "/index",
+        json={
+            "index_name": "usage_index",
+            "documents": [{"text": "This is a test document about AI."}],
+        },
+    )
+    assert response.status_code == 200
+
+    numbers = range(100, 120)
+    responses = await asyncio.gather(
+        *(
+            async_client.post(
+                "/v1/chat/completions",
+                json={
+                    "index_name": "usage_index",
+                    "model": "mock-model",
+                    "messages": [
+                        {"role": "user", "content": f"Tell me about AI, chat-{n}"}
+                    ],
+                },
+            )
+            for n in numbers
+        )
+    )
+    assert all(r.status_code == 200 for r in responses)
+    reported = {
+        n: r.json()["usage"]["prompt_tokens"] for n, r in zip(numbers, responses)
+    }
+    wrong = {n: got for n, got in reported.items() if got != n}
+    assert not wrong, f"{len(wrong)} of 20 chats report another chat's usage: {wrong}"
 
 
 @pytest.mark.asyncio
@@ -969,6 +1044,191 @@ async def test_chat_completions_developer_role(mock_get, async_client):
 @pytest.mark.asyncio
 @respx.mock
 @patch("requests.get")
+async def test_chat_completions_text_part_arrays_in_non_user_messages(
+    mock_get, async_client
+):
+    """system, developer and assistant content can be an array of text parts."""
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = {
+        "data": [{"id": "mock-model", "max_model_len": 2048}]
+    }
+
+    mock_response = {
+        "id": "chatcmpl-test123",
+        "object": "chat.completion",
+        "model": "mock-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "Answer"},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    route = respx.post("http://localhost:5000/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=mock_response)
+    )
+
+    response = await async_client.post(
+        "/index",
+        json={
+            "index_name": "test_index",
+            "documents": [{"text": "Technical documentation about APIs."}],
+        },
+    )
+    assert response.status_code == 200
+
+    def parts(*texts):
+        return [{"type": "text", "text": text} for text in texts]
+
+    response = await async_client.post(
+        "/v1/chat/completions",
+        json={
+            "index_name": "test_index",
+            "model": "mock-model",
+            "messages": [
+                {"role": "system", "content": parts("Be brief.", "Use bullet points.")},
+                {"role": "developer", "content": parts("Debug mode is on.")},
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": parts("Hi! How can I help?")},
+                {"role": "user", "content": "Help me understand the API."},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "Answer"
+    upstream_messages = json.loads(route.calls.last.request.content)["messages"]
+    assert {"role": "system", "content": "Be brief.\nUse bullet points."} in (
+        upstream_messages
+    )
+    assert {"role": "developer", "content": "Debug mode is on."} in upstream_messages
+    assert {"role": "assistant", "content": "Hi! How can I help?"} in upstream_messages
+
+
+@pytest.mark.asyncio
+@respx.mock
+@patch("requests.get")
+async def test_chat_completions_assistant_message_with_null_content(
+    mock_get, async_client
+):
+    """An assistant message with content null is allowed and sent without text."""
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = {
+        "data": [{"id": "mock-model", "max_model_len": 2048}]
+    }
+
+    mock_response = {
+        "id": "chatcmpl-test123",
+        "object": "chat.completion",
+        "model": "mock-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "Answer"},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    respx.post("http://localhost:5000/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=mock_response)
+    )
+
+    response = await async_client.post(
+        "/index",
+        json={
+            "index_name": "test_index",
+            "documents": [{"text": "Conversation about AI."}],
+        },
+    )
+    assert response.status_code == 200
+
+    response = await async_client.post(
+        "/v1/chat/completions",
+        json={
+            "index_name": "test_index",
+            "model": "mock-model",
+            "messages": [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": None},
+                {"role": "user", "content": "Can you help me?"},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "Answer"
+
+
+@pytest.mark.asyncio
+@respx.mock
+@patch("requests.get")
+@pytest.mark.parametrize("role", ["system", "developer"])
+async def test_chat_completions_output_guardrails_with_text_part_arrays(
+    mock_get, role, async_client, monkeypatch
+):
+    """Output guardrails must scan replies to prompts that use text-part arrays."""
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = {
+        "data": [{"id": "mock-model", "max_model_len": 2048}]
+    }
+
+    mock_response = {
+        "id": "chatcmpl-guardrails123",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": "mock-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Visit http://evil.example now",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    respx.post("http://localhost:5000/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=mock_response)
+    )
+
+    import ragengine.main
+
+    monkeypatch.setattr(
+        ragengine.main.guardrails_reloader,
+        "_current",
+        OutputGuardrails(
+            enabled=True,
+            fail_open=False,
+            action_on_hit="redact",
+            scanner_configs=(
+                ParsedScannerConfig(
+                    type="regex",
+                    config=RegexConfig(patterns=[r"https?://\S+"]),
+                ),
+            ),
+        ),
+    )
+
+    response = await async_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "mock-model",
+            "messages": [
+                {"role": role, "content": [{"type": "text", "text": "Be brief."}]},
+                {"role": "user", "content": "Share the link"},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "Visit [REDACTED] now"
+
+
+@pytest.mark.asyncio
+@respx.mock
+@patch("requests.get")
 async def test_chat_completions_error_handling(mock_get, async_client):
     """Test chat completion error handling when LLM call fails."""
     # Mock the response for the default model fetch
@@ -1410,6 +1670,177 @@ async def test_chat_completions_max_tokens_adjustment_warning(mock_get, async_cl
         # Verify the response reaches our business logic (not a validation error)
         assert response.status_code != 422  # Not a validation error
         assert response.status_code in [200, 400, 500]  # Various possible outcomes
+
+
+@pytest.mark.asyncio
+@respx.mock
+@patch("requests.get")
+async def test_chat_completions_rag_forwards_max_tokens(mock_get, async_client):
+    """The max_tokens of a RAG request must reach the LLM."""
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = {
+        "data": [{"id": "mock-model", "max_model_len": 2048}]
+    }
+
+    mock_response = {
+        "id": "chatcmpl-max-tokens",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": "mock-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "Short answer."},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    route = respx.post("http://localhost:5000/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=mock_response)
+    )
+
+    index_request = {
+        "index_name": "max_tokens_index",
+        "documents": [
+            {"text": "This is a test document about AI and machine learning."}
+        ],
+    }
+    response = await async_client.post("/index", json=index_request)
+    assert response.status_code == 200
+
+    chat_request = {
+        "index_name": "max_tokens_index",
+        "model": "mock-model",
+        "messages": [{"role": "user", "content": "What can you tell me about AI?"}],
+        "max_tokens": 100,
+    }
+    response = await async_client.post("/v1/chat/completions", json=chat_request)
+
+    assert response.status_code == 200
+    # The answer used RAG context, so it did not go through passthrough.
+    assert len(response.json()["source_nodes"]) > 0
+    assert json.loads(route.calls.last.request.content)["max_tokens"] == 100
+
+
+@pytest.mark.asyncio
+@respx.mock
+@patch("requests.get")
+async def test_chat_completions_rag_clamps_max_tokens_to_context_window(
+    mock_get, async_client
+):
+    """A max_tokens larger than the context window is clamped, not rejected."""
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = {
+        "data": [{"id": "mock-model", "max_model_len": 4000}]
+    }
+
+    mock_response = {
+        "id": "chatcmpl-max-tokens-clamp",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": "mock-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "Clamped answer."},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    route = respx.post("http://localhost:5000/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=mock_response)
+    )
+
+    index_request = {
+        "index_name": "max_tokens_clamp_index",
+        "documents": [
+            {"text": "This is a test document about AI and machine learning."}
+        ],
+    }
+    response = await async_client.post("/index", json=index_request)
+    assert response.status_code == 200
+
+    chat_request = {
+        "index_name": "max_tokens_clamp_index",
+        "model": "mock-model",
+        "messages": [{"role": "user", "content": "What can you tell me about AI?"}],
+        "max_tokens": 5000,  # Larger than the whole context window
+    }
+
+    with (
+        patch("ragengine.config.LLM_CONTEXT_WINDOW", 4000),
+        patch("ragengine.inference.inference.LLM_CONTEXT_WINDOW", 4000),
+        patch("ragengine.inference.inference.Inference.count_tokens", return_value=300),
+    ):
+        response = await async_client.post("/v1/chat/completions", json=chat_request)
+
+    assert response.status_code == 200
+    assert len(response.json()["source_nodes"]) > 0
+    sent = json.loads(route.calls.last.request.content)
+    # Each message with content counts as 300 tokens; the rest is left for the answer.
+    assert sent["max_tokens"] == 4000 - 300 * len(sent["messages"])
+
+
+@pytest.mark.asyncio
+@respx.mock
+@patch("requests.get")
+async def test_chat_completions_rag_concurrent_requests_keep_their_max_tokens(
+    mock_get, async_client
+):
+    """Concurrent RAG chats each send their own max_tokens to the LLM."""
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = {
+        "data": [{"id": "mock-model", "max_model_len": 2048}]
+    }
+
+    mock_response = {
+        "id": "chatcmpl-max-tokens-concurrent",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": "mock-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "Short answer."},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    route = respx.post("http://localhost:5000/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=mock_response)
+    )
+
+    index_request = {
+        "index_name": "max_tokens_concurrent_index",
+        "documents": [
+            {"text": "This is a test document about AI and machine learning."}
+        ],
+    }
+    response = await async_client.post("/index", json=index_request)
+    assert response.status_code == 200
+
+    def chat_request(tag: str, max_tokens: int) -> dict:
+        return {
+            "index_name": "max_tokens_concurrent_index",
+            "model": "mock-model",
+            "messages": [
+                {"role": "user", "content": f"What can you tell me about AI? {tag}"}
+            ],
+            "max_tokens": max_tokens,
+        }
+
+    responses = await asyncio.gather(
+        async_client.post("/v1/chat/completions", json=chat_request("req-a", 100)),
+        async_client.post("/v1/chat/completions", json=chat_request("req-b", 7)),
+    )
+    assert [r.status_code for r in responses] == [200, 200]
+
+    sent = {}
+    for call in route.calls:
+        body = json.loads(call.request.content)
+        tag = "req-a" if "req-a" in json.dumps(body["messages"]) else "req-b"
+        sent[tag] = body["max_tokens"]
+    assert sent == {"req-a": 100, "req-b": 7}
 
 
 @pytest.mark.asyncio

@@ -32,10 +32,11 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read # Log in to GHCR for the base images
 
     env:
       TEST_SUITE: ${{ inputs.node_provisioner }}
-      GO_VERSION: "1.26.10"
+      GO_VERSION: "1.26.11"
       KARPENTER_NAMESPACE: "karpenter"
       GPU_PROVISIONER_NAMESPACE: "gpu-provisioner"
 

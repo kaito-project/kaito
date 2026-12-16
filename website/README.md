@@ -1,30 +1,19 @@
-# KAITO Documentation Website
+# KAITO Documentation
 
-This website is built using [Docusaurus](https://docusaurus.io/), a modern static website generator.
+This directory holds the content of the KAITO documentation site: `docs/`, `versioned_docs/`, `versioned_sidebars/`, `versions.json`, `sidebars.js`, and `static/`.
 
-## Installation
+The site is built with [Docusaurus](https://docusaurus.io/) and published at <https://kaito-project.github.io/kaito.sh/> by [kaito-project/kaito.sh](https://github.com/kaito-project/kaito.sh), which owns the Docusaurus tooling (`package.json`, `yarn.lock`, `docusaurus.config.js`, `babel.config.js`, `src/`). That repository rebuilds the site hourly from the `main` branch here.
+
+## Local preview
+
+Copy the tooling into this directory, then run Docusaurus. The copied files are ignored by git.
 
 ```bash
+git clone https://github.com/kaito-project/kaito.sh /tmp/kaito.sh
 cd website
-npm install
+cp -R /tmp/kaito.sh/package.json /tmp/kaito.sh/yarn.lock /tmp/kaito.sh/docusaurus.config.js /tmp/kaito.sh/babel.config.js /tmp/kaito.sh/src .
+yarn install --frozen-lockfile
+yarn start
 ```
 
-## Local Development
-
-```bash
-npm start
-```
-
-This command starts a local development server and opens up a browser window. Most changes are reflected live without having to restart the server.
-
-## Build
-
-```bash
-npm run build
-```
-
-This command generates static content into the `build` directory and can be served using any static contents hosting service.
-
-## Deployment
-
-The website is automatically deployed to GitHub Pages when changes are pushed to the main branch.
+Run `yarn build` to check for broken links before opening a pull request. The `docs-build` workflow runs the same build on pull requests that change this directory.

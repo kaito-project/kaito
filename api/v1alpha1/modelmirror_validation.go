@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"knative.dev/pkg/apis"
 
-	"github.com/kaito-project/kaito/pkg/k8sclient"
+	"github.com/kaito-project/kaito/api/env"
 )
 
 func (m *ModelMirror) SupportedVerbs() []admissionregistrationv1.OperationType {
@@ -93,7 +93,8 @@ func (m *ModelMirror) validateManagedMirror(ctx context.Context) (errs *apis.Fie
 	}
 	if m.Spec.Storage.Size == "" {
 		errs = errs.Also(apis.ErrMissingField("spec.storage.size"))
-	} else if _, err := resource.ParseQuantity(m.Spec.Storage.Size); err != nil {
+	} else if q, err := resource.ParseQuantity(m.Spec.Storage.Size); err != nil || q.Sign() <= 0 {
+		// The controller builds a PVC from this size; the API server rejects a non-positive request.
 		errs = errs.Also(apis.ErrInvalidValue(m.Spec.Storage.Size, "spec.storage.size"))
 	}
 	// A Managed mirror downloads to a PVC and requires an existing StorageClass.
@@ -101,7 +102,9 @@ func (m *ModelMirror) validateManagedMirror(ctx context.Context) (errs *apis.Fie
 		errs = errs.Also(apis.ErrMissingField("spec.storage.storageClassName"))
 	} else {
 		sc := &storagev1.StorageClass{}
-		if err := k8sclient.Client.Get(ctx, types.NamespacedName{Name: *m.Spec.Storage.StorageClassName}, sc); err != nil {
+		if c, err := env.FromContext(ctx).RequireClient(); err != nil {
+			errs = errs.Also(apis.ErrGeneric(err.Error(), "spec.storage.storageClassName"))
+		} else if err := c.Get(ctx, types.NamespacedName{Name: *m.Spec.Storage.StorageClassName}, sc); err != nil {
 			errs = errs.Also(apis.ErrInvalidValue(*m.Spec.Storage.StorageClassName, "spec.storage.storageClassName"))
 		}
 	}

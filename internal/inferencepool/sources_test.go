@@ -19,18 +19,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/kaito-project/kaito/pkg/utils/consts"
 )
 
 func TestDefaultSources(t *testing.T) {
 	assert.Equal(t, Sources{
-		ChartURL:           consts.InferencePoolChartURL,
-		ChartVersion:       consts.InferencePoolChartVersion,
+		ChartURL:           InferencePoolChartURL,
+		ChartVersion:       InferencePoolChartVersion,
 		ChartProvider:      ChartProviderGeneric,
-		EPPImageRegistry:   consts.EPPImageRegistry,
-		EPPImageRepository: consts.EPPImageRepository,
-		EPPImageTag:        consts.EPPImageTag,
+		EPPImageRegistry:   EPPImageRegistry,
+		EPPImageRepository: EPPImageRepository,
+		EPPImageTag:        EPPImageTag,
 	}, DefaultSources())
 }
 

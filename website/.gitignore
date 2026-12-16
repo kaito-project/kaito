@@ -1,3 +1,11 @@
+# Site tooling copied in from kaito-project/kaito.sh
+/package.json
+/yarn.lock
+/package-lock.json
+/docusaurus.config.js
+/babel.config.js
+/src
+
 # Dependencies
 /node_modules
 

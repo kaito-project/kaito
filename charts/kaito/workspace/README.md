@@ -11,22 +11,31 @@ helm install workspace ./charts/kaito/workspace  \
 --namespace kaito-workspace --create-namespace
 ```
 
+Between releases the default base image tags do not exist yet. Set
+`baseImageRegistry`, `baseImageTag` and `baseCPUImageTag` as described in
+[the base image process](../../../docs/preset-image-building-process.md).
+
 ## Values
 
 | Key                                            | Type   | Default                                                  | Description                                                   |
 |------------------------------------------------|--------|----------------------------------------------------------|---------------------------------------------------------------|
 | affinity                                       | object | `{}`                                                     | Pod affinity rules.                                           |
+| commonLabels                                   | object | `{}`                                                     | Override generated resource metadata labels; does not configure subcharts. |
 | image.pullPolicy                               | string | `"IfNotPresent"`                                         | Allowed values: `Always`, `IfNotPresent`, `Never`.            |
 | image.repository                               | string | `mcr.microsoft.com/aks/kaito/workspace`                  | Controller image repository.                                  |
 | image.tag                                      | string | `"0.13.0"`                                               | Controller image tag.                                         |
 | imagePullSecrets                               | list   | `[]`                                                     | List of image pull secret references (`[{name: <secret>}]`).  |
 | nodeSelector                                   | object | `{"kubernetes.io/os": "linux"}`                          | Controller pod node selector.                                 |
 | podAnnotations                                 | object | `{}`                                                     | Extra annotations added to the controller pod.                |
+| podTemplateLabels                              | object | `{}`                                                     | Extra labels added to workspace controller and NVIDIA device-plugin pods, without changing selectors. The device plugin's fixed `name` label takes precedence. |
 | podSecurityContext.runAsUser                   | int    | `1000`                                                   | UID the controller runs as. Must be non-zero (runAsNonRoot).  |
 | podSecurityContext.runAsGroup                  | int    | `1000`                                                   | GID the controller runs as.                                   |
 | podSecurityContext.runAsNonRoot                | bool   | `true`                                                   | Allowed values: `true`, `false`. Must stay `true` on restricted PSS clusters. |
 | podSecurityContext.seccompProfile.type         | string | `"RuntimeDefault"`                                       | Allowed values: `RuntimeDefault`, `Localhost`, `Unconfined`.  |
 | presetRegistryName                             | string | `"mcr.microsoft.com/aks/kaito"`                          | Registry used to pull preset inference/tuning images.         |
+| baseImageRegistry                              | string | `""`                                                     | Registry of the `kaito-base` and `kaito-base-cpu` images. Defaults to `presetRegistryName`. |
+| baseImageTag                                   | string | `""`                                                     | Tag of the `kaito-base` image. Defaults to the chart `appVersion`. |
+| baseCPUImageTag                                | string | `""`                                                     | Tag of the `kaito-base-cpu` image. Defaults to the chart `appVersion`. |
 | replicaCount                                   | int    | `1`                                                      | Controller replicas. Non-negative integer; leader election enables HA when >1. |
 | deploymentStrategy.rollingUpdate.maxUnavailable| int / string | `1`                                                | Integer or percentage string (e.g. `"50%"`) per Kubernetes rolling update semantics. |
 | resources.limits.cpu                           | string | `"500m"`                                                 | Kubernetes CPU quantity.                                      |
@@ -53,9 +62,8 @@ helm install workspace ./charts/kaito/workspace  \
 | localCSIDriver.useLocalCSIDriver               | bool   | `true`                                                   | Allowed values: `true`, `false`. Enables use of the bundled local CSI driver. |
 | nvidiaDevicePlugin.enabled                     | bool   | `true`                                                   | Allowed values: `true`, `false`. Set to `false` if the cluster already has an NVIDIA device plugin (e.g., via GPU Operator). |
 | nvidiaDevicePlugin.daemonsetName               | string | `"nvidia-device-plugin-daemonset"`                       | DNS-1123 name of the generated DaemonSet.                     |
-| nvidiaDevicePlugin.image                       | string | `"mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin:v0.20.1-5"` | Full image reference for the device plugin container. |
+| nvidiaDevicePlugin.image                       | string | `"mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin:v0.20.2-4"` | Full image reference for the device plugin container. |
 | nvidiaDevicePlugin.imagePullPolicy             | string | `"IfNotPresent"`                                         | Allowed values: `Always`, `IfNotPresent`, `Never`.            |
-| featureGates.vLLM                              | bool   | `true`                                                   | Allowed values: `true`, `false`. Enables the vLLM inference runtime feature gate. |
 | featureGates.disableNodeAutoProvisioning       | bool   | `false`                                                  | Allowed values: `true`, `false`. When `true`, disables Node Auto-Provisioning (NAP) and installs the `gpu-feature-discovery` subchart as a standalone replacement. |
 | featureGates.gatewayAPIInferenceExtension      | bool   | `false`                                                  | Allowed values: `true`, `false`. Enables the Gateway API Inference Extension (also gates installation of the GAIE subchart). |
 | gatewayAPIInferenceExtension.inferencePool.chart.url | string | `""`                                                     | `oci://` URL of the InferencePool chart that KAITO deploys through Flux. Empty uses `oci://ghcr.io/llm-d/charts/llm-d-router-gateway`. Must not include a tag or digest. Only used when `featureGates.gatewayAPIInferenceExtension=true`. |
@@ -65,8 +73,35 @@ helm install workspace ./charts/kaito/workspace  \
 | gatewayAPIInferenceExtension.epp.image.repository | string | `""`                                                     | Repository of the EPP image. Empty uses `llm-d-router-endpoint-picker`. Only used when `featureGates.gatewayAPIInferenceExtension=true`. |
 | gatewayAPIInferenceExtension.epp.image.tag     | string | `""`                                                     | Tag of the EPP image. Empty uses `v0.9.0`. Digests are not supported. Only used when `featureGates.gatewayAPIInferenceExtension=true`. |
 | featureGates.enableInferenceSetController      | bool   | `true`                                                  | Allowed values: `true`, `false`. Enables the InferenceSet controller and its RBAC. |
+| featureGates.enableMIG                         | bool   | `false`                                                  | Allowed values: `true`, `false`. Allows Workspaces with `resource.partition.mode: mig` (NVIDIA MIG slices). Requires `nodeProvisioner=byo`. |
+| featureGates.enableAccelerator                 | bool   | `false`                                                  | Allowed values: `true`, `false`. Allows Workspaces with `resource.partition.mode: accelerator`, which use `partition.count` whole GPUs of a node. Requires `nodeProvisioner=byo`. |
+| featureGates.enableMultiRoleInferenceController| bool   | `false`                                                  | Allowed values: `true`, `false`. Installs the MultiRoleInference CRD, RBAC and webhook, and enables its controller. |
+| featureGates.ModelMirror                       | bool   | `false`                                                  | Allowed values: `true`, `false`. Enables the ModelMirror controller, its RBAC and webhook. |
+| featureGates.ModelStreaming                    | bool   | `false`                                                  | Allowed values: `true`, `false`. Streams vLLM model weights from a ModelMirror instead of downloading them in the inference pod. Requires `featureGates.ModelMirror=true` and `cloudProviderName=azure`, otherwise the controller exits at startup. Opt a Workspace out with the annotation `kaito.sh/model-streaming: disabled`, set at creation (the annotation is immutable afterwards). |
+| featureGates.enableBaseImageAutoUpgrade        | bool   | `false`                                                  | Allowed values: `true`, `false`. Upgrades the base image of Workspaces owned by InferenceSets with `spec.autoUpgrade.enabled: true`, checking every 5 minutes and honoring `spec.autoUpgrade.maintenanceWindow` when set. Requires `featureGates.enableInferenceSetController=true`. |
+| featureGates.enableEPPFlowControl              | bool   | `false`                                                  | Allowed values: `true`, `false`. Enables the flowControl feature in the endpoint picker (EPP) of InferenceSet InferencePools. Only applies when `featureGates.gatewayAPIInferenceExtension=true`. |
+| defaultModelMirrorStorageClass                 | string | `""`                                                     | Default StorageClass for the PVC of the ModelMirror a streaming Workspace creates, when `featureGates.ModelStreaming=true`. Standalone ModelMirror resources use their own `spec.storage.storageClassName`. A Workspace can override it with the annotation `kaito.sh/model-mirror-storage-class`; Workspaces that share a ModelMirror must resolve to the same StorageClass, otherwise reconcile fails. If neither is set, streaming Workspaces that use a managed (non-static) ModelMirror fail to reconcile. |
+| defaultStreamingServiceAccount                 | string | `""`                                                     | Default ServiceAccount for streaming inference pods when `featureGates.ModelStreaming=true`. A Workspace can override it with the annotation `kaito.sh/streaming-service-account`. If neither is set, streaming Workspaces fail to reconcile. |
+| modelMirrorDownloadCPU                         | string | `""`                                                     | CPU request for the ModelMirror download Job. Empty uses `2`. Also sets the CPU limit unless `modelMirrorDownloadCPULimit` is set. |
+| modelMirrorDownloadMemory                      | string | `""`                                                     | Memory request for the ModelMirror download Job. Empty uses `6Gi`. Also sets the memory limit unless `modelMirrorDownloadMemoryLimit` is set. |
+| modelMirrorDownloadCPULimit                    | string | `""`                                                     | CPU limit for the ModelMirror download Job. Empty uses `4`, or `modelMirrorDownloadCPU` when that is set. Must be at least the request, otherwise the controller exits at startup. |
+| modelMirrorDownloadMemoryLimit                 | string | `""`                                                     | Memory limit for the ModelMirror download Job. Empty uses `10Gi`, or `modelMirrorDownloadMemory` when that is set. Must be at least the request, otherwise the controller exits at startup. |
 | gpu-feature-discovery.nfd.enabled              | bool   | `true`                                                   | Allowed values: `true`, `false`. Set to `false` if NFD is already installed (e.g., via the NVIDIA GPU Operator) to avoid CRD conflicts. Only applies when the GFD subchart is active (`featureGates.disableNodeAutoProvisioning=true`). |
 | gpu-feature-discovery.gfd.enabled              | bool   | `true`                                                   | Allowed values: `true`, `false`. Set to `false` if GFD is already installed (e.g., via the NVIDIA GPU Operator). Only applies when the GFD subchart is active (`featureGates.disableNodeAutoProvisioning=true`). |
+
+## Label Configuration
+
+Use `commonLabels` for resource metadata and `podTemplateLabels` for pod metadata.
+These values do not propagate to subcharts. For example, the local CSI driver's
+manager pod labels are configured separately through
+`local-csi-driver.manager.deployment.podLabels`.
+
+Run the focused rendered-manifest label checks from the repository root with Helm
+and Python's PyYAML installed:
+
+```bash
+python3 hack/test_workspace_chart.py
+```
 
 ## Karpenter NodeClass Updates
 

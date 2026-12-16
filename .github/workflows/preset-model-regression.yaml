@@ -9,7 +9,7 @@ name: Preset Model Regression Test (H100/A100/A10)
 # diagnostics and exits non-zero if any model failed.
 #
 # Model targets are generated from modelFileSize in
-# presets/workspace/models/model_catalog.yaml using the size policies and GPU
+# pkg/catalog/model_catalog.yaml using the size policies and GPU
 # pool infrastructure in .github/preset-regression-config.json.
 #
 # Nothing is provisioned automatically: the per-pool job targets the protected
@@ -71,8 +71,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.26.10"
-  MODEL_CATALOG_FILE: "presets/workspace/models/model_catalog.yaml"
+  GO_VERSION: "1.26.11"
+  MODEL_CATALOG_FILE: "pkg/catalog/model_catalog.yaml"
   REGRESSION_CONFIG_FILE: ".github/preset-regression-config.json"
   REGRESSION_PROFILE: "standard"
 
@@ -297,7 +297,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$BUILD_BASE_INPUT" = "auto" ]; then
-            BUILD=$(python3 .github/determine_missing_base_images.py | jq -r '[.[] | select(.name == "base")] | length > 0')
+            # Build when main has not published kaito-base for this commit.
+            if docker buildx imagetools inspect "ghcr.io/kaito-project/kaito/kaito-base:$(hack/base-image-hash.sh base)" > /dev/null 2>&1; then
+              BUILD=false
+            else
+              BUILD=true
+            fi
           else
             BUILD="$BUILD_BASE_INPUT"
           fi
@@ -318,11 +323,12 @@ jobs:
         if: ${{ env.BUILD_KAITO_BASE_IMAGE == 'true' }}
         run: |
           set -euo pipefail
-          # The base tag is go:embed'ed into the controller binary, so this must
-          # happen before the controller image is built.
-          yq -i '(.images[] | select(.name == "base") | .registry) = strenv(REGISTRY)' presets/workspace/models/base_images.yaml
-          yq -i '(.images[] | select(.name == "base") | .tag) = strenv(VERSION)' presets/workspace/models/base_images.yaml
-          cat presets/workspace/models/base_images.yaml
+          # A pinned entry of base_images.yaml overrides the chart values. The file
+          # is go:embed'ed into the controller binary, so this must happen before
+          # the controller image is built.
+          yq -i '(.images[] | select(.name == "base") | .registry) = strenv(REGISTRY)' pkg/catalog/base_images.yaml
+          yq -i '(.images[] | select(.name == "base") | .tag) = strenv(VERSION)' pkg/catalog/base_images.yaml
+          cat pkg/catalog/base_images.yaml
 
       - name: Build the workspace controller image
         run: |
@@ -343,12 +349,15 @@ jobs:
             local vm_size="$2"
             # Pin the node resource group: the default MC_<rg>_<cluster>_<region>
             # exceeds the 80-char limit once rg and cluster share a long name.
+            # --enable-aad: the Azure Policy CloudGov_KubernAuthN_AAD denies AKS
+            # clusters without Microsoft Entra ID integration.
             az aks create --name "$CLUSTER_NAME" --resource-group "$CLUSTER_NAME" \
               --node-resource-group "MC_${CLUSTER_NAME}" \
               --location "$location" --node-vm-size "$vm_size" --node-count 2 \
               --generate-ssh-keys \
               --network-plugin azure --network-plugin-mode overlay --network-dataplane cilium \
-              --enable-managed-identity --enable-workload-identity --enable-oidc-issuer -o none
+              --enable-managed-identity --enable-workload-identity --enable-oidc-issuer \
+              --enable-aad -o none
           }
 
           set +e
@@ -380,7 +389,10 @@ jobs:
             fi
           done
 
-          az aks get-credentials --name "$CLUSTER_NAME" --resource-group "$CLUSTER_NAME" --overwrite-existing
+          # --admin: on an Entra ID cluster the user credentials need kubelogin and a
+          # Kubernetes role; the local admin account keeps the access the run has had.
+          az aks get-credentials --name "$CLUSTER_NAME" --resource-group "$CLUSTER_NAME" \
+            --admin --overwrite-existing
 
       - name: Install the node provisioner
         run: |

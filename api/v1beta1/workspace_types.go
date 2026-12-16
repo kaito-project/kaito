@@ -146,6 +146,14 @@ type InferenceSpec struct {
 	Config string `json:"config,omitempty"`
 	// Adapters are integrated into the base model for inference.
 	// Users can specify multiple adapters for the model and the respective weight of using each of them.
+	// With the vLLM runtime, the inference server serves each adapter under the model ID
+	// "<served-model-name>/<adapter name>". The served model name is the InferenceSet name for a
+	// Workspace created by an InferenceSet, the Workspace name for a bring-your-own model, and the
+	// preset's model name otherwise (for example "phi-4-mini-instruct" for preset
+	// "microsoft/Phi-4-mini-instruct"); it is the base model ID listed by /v1/models. When adapters are set, the inference config must not override
+	// served-model-name, and startup fails if an adapter cannot be loaded.
+	// Adapters of an InferenceSet cannot be changed after creation. An adapter volume must be a
+	// persistentVolumeClaim, csi, azureFile, or nfs volume.
 	// +optional
 	Adapters []AdapterSpec `json:"adapters,omitempty"`
 }
@@ -163,6 +171,9 @@ type AdapterSpec struct {
 type DataSource struct {
 	// The name of the dataset. The same name will be used as a container name.
 	// It must be a valid DNS subdomain value,
+	// For an inference adapter with the vLLM runtime, the inference server serves the adapter as
+	// "<served-model-name>/<name>", where <served-model-name> is the base model ID listed by
+	// /v1/models (see InferenceSpec.Adapters); this name alone is not a valid model ID.
 	Name string `json:"name,omitempty"`
 	// URLs specifies the links to the public data sources. E.g., files in a public github repository.
 	// +optional

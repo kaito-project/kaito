@@ -8,12 +8,14 @@ on:
   pull_request:
     paths:
       - 'test/**'
-      - 'pkg/ragengine/**'
+      - 'internal/rag/**'
+      - 'internal/controller/ragengine/**'
+      - 'internal/webhook/ragengine/**'
       - '.github/**'
       - 'presets/ragengine/**'
 
 env:
-  GO_VERSION: "1.26.10"
+  GO_VERSION: "1.26.11"
 
 permissions:
   id-token: write # This is required for requesting the JWT
@@ -29,6 +31,7 @@ jobs:
       contents: read
       id-token: write
       statuses: write
+      packages: read # Log in to GHCR for the base images
     uses: ./.github/workflows/ragengine-e2e-workflow.yaml
     with:
       git_sha: ${{ github.event.pull_request.head.sha }}

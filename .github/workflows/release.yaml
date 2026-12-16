@@ -2,11 +2,14 @@ name: Release
 
 # Push a semver tag (e.g. v0.8.0 or v0.8.0-rc.1) on a release branch and
 # this workflow will:
-#   1. Build, scan and publish all GH container images (workspace,
-#      rag-controller, rag-service) in parallel. Each of those then
+#   1. Build the kaito-base and kaito-base-cpu images and publish them to
+#      MCR under the release version, which is the tag that the Workspace
+#      chart of the release points at.
+#   2. In parallel, build, scan and publish all GH container images
+#      (workspace, rag-controller, rag-service). Each of those then
 #      cascades, via repository_dispatch, to the matching MCR build job
 #      and helm-chart publish job (existing chain, unchanged).
-#   2. Once all GH image jobs succeed, run goreleaser to create the
+#   3. Once all GH image jobs succeed, run goreleaser to create the
 #      GitHub Release with auto-generated changelog.
 #
 # Manual fallback: the individual publish-*-gh-image.yaml and
@@ -34,6 +37,13 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           echo "release_version=${TAG}" >> "$GITHUB_OUTPUT"
+
+  publish-base-images:
+    needs: resolve-version
+    uses: ./.github/workflows/publish-runtime-mcr-image.yaml
+    with:
+      release_version: ${{ needs.resolve-version.outputs.release_version }}
+    secrets: inherit
 
   publish-workspace:
     needs: resolve-version

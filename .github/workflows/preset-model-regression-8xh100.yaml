@@ -4,12 +4,12 @@ name: Preset Model Regression Test (8xH100)
 #
 # These models cannot be covered by the auto-provisioning workflow, so this one runs
 # against the shared, pre-provisioned `h100` cluster in BYO mode
-# (https://kaito-project.github.io/kaito/docs/quick-start/#option-2-bring-your-own-gpu-nodes):
+# (https://kaito-project.github.io/kaito.sh/quick-start/#option-2-bring-your-own-gpu-nodes):
 # it reserves two idle GPU nodes with a run-scoped label, points every Workspace at
 # that label, and releases the nodes when it finishes.
 #
 # Model targets are generated from modelFileSize in
-# presets/workspace/models/model_catalog.yaml using the size policies and GPU pool
+# pkg/catalog/model_catalog.yaml using the size policies and GPU pool
 # infrastructure in .github/preset-regression-config.json. Nothing is fail-fast:
 # every model is torn down and the run continues, then the job prints its summary
 # plus per-failure diagnostics and exits non-zero if any model failed.
@@ -27,8 +27,8 @@ on:
       - ".github/workflows/preset-model-regression-8xh100.yaml"
       - ".github/scripts/preset-regression-tests/**"
       - ".github/preset-regression-config.json"
-      - "benchmarks/gsm8k/**"
-      - "presets/workspace/models/model_catalog.yaml"
+      - "test/benchmarks/gsm8k/**"
+      - "pkg/catalog/model_catalog.yaml"
   workflow_dispatch:
     inputs:
       cluster_name:
@@ -82,8 +82,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.26.10"
-  MODEL_CATALOG_FILE: "presets/workspace/models/model_catalog.yaml"
+  GO_VERSION: "1.26.11"
+  MODEL_CATALOG_FILE: "pkg/catalog/model_catalog.yaml"
   REGRESSION_CONFIG_FILE: ".github/preset-regression-config.json"
   REGRESSION_PROFILE: "8xh100"
   # Models are placed by this label, so it is both the reservation lock and the
@@ -343,7 +343,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$BUILD_BASE_INPUT" = "auto" ]; then
-            BUILD=$(python3 .github/determine_missing_base_images.py | jq -r '[.[] | select(.name == "base")] | length > 0')
+            # Build when main has not published kaito-base for this commit.
+            if docker buildx imagetools inspect "ghcr.io/kaito-project/kaito/kaito-base:$(hack/base-image-hash.sh base)" > /dev/null 2>&1; then
+              BUILD=false
+            else
+              BUILD=true
+            fi
           else
             BUILD="$BUILD_BASE_INPUT"
           fi
@@ -364,11 +369,12 @@ jobs:
         if: ${{ env.BUILD_KAITO_BASE_IMAGE == 'true' }}
         run: |
           set -euo pipefail
-          # The base tag is go:embed'ed into the controller binary, so this must
-          # happen before the controller image is built.
-          yq -i '(.images[] | select(.name == "base") | .registry) = strenv(REGISTRY)' presets/workspace/models/base_images.yaml
-          yq -i '(.images[] | select(.name == "base") | .tag) = strenv(VERSION)' presets/workspace/models/base_images.yaml
-          cat presets/workspace/models/base_images.yaml
+          # A pinned entry of base_images.yaml overrides the chart values. The file
+          # is go:embed'ed into the controller binary, so this must happen before
+          # the controller image is built.
+          yq -i '(.images[] | select(.name == "base") | .registry) = strenv(REGISTRY)' pkg/catalog/base_images.yaml
+          yq -i '(.images[] | select(.name == "base") | .tag) = strenv(VERSION)' pkg/catalog/base_images.yaml
+          cat pkg/catalog/base_images.yaml
 
       - name: Build the workspace controller image
         run: |

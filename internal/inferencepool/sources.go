@@ -23,8 +23,25 @@ import (
 
 	"github.com/distribution/reference"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+)
 
-	"github.com/kaito-project/kaito/pkg/utils/consts"
+const (
+	// InferencePoolChartURL is the OCI registry URL for the llm-d router gateway chart.
+	// Migrated from GWIE inferencepool chart to llm-d-router-gateway which provides
+	// the same InferencePool deployment with advanced routing capabilities.
+	InferencePoolChartURL = "oci://ghcr.io/llm-d/charts/llm-d-router-gateway"
+
+	// InferencePoolChartVersion is the tag/version of the llm-d-router-gateway chart to deploy.
+	InferencePoolChartVersion = "v0.9.0"
+
+	// EPP (Endpoint Picker) image configuration.
+	// The llm-d-router chart composes the image as: {registry}/{repository}:{tag}
+	// Using llm-d router endpoint picker which provides advanced scheduling plugins
+	// (KV cache-aware routing, P/D disaggregation, pluggable filters/scorers).
+	// See: https://github.com/llm-d/llm-d-router
+	EPPImageRegistry   = "mcr.microsoft.com/oss/v2/llm-d"
+	EPPImageRepository = "llm-d-router-endpoint-picker"
+	EPPImageTag        = "v0.9.0"
 )
 
 // ChartProviderGeneric is the Flux OCIRepository default provider (anonymous or static credentials).
@@ -53,12 +70,12 @@ type Sources struct {
 // DefaultSources returns the built-in upstream chart and EPP image.
 func DefaultSources() Sources {
 	return Sources{
-		ChartURL:           consts.InferencePoolChartURL,
-		ChartVersion:       consts.InferencePoolChartVersion,
+		ChartURL:           InferencePoolChartURL,
+		ChartVersion:       InferencePoolChartVersion,
 		ChartProvider:      ChartProviderGeneric,
-		EPPImageRegistry:   consts.EPPImageRegistry,
-		EPPImageRepository: consts.EPPImageRepository,
-		EPPImageTag:        consts.EPPImageTag,
+		EPPImageRegistry:   EPPImageRegistry,
+		EPPImageRepository: EPPImageRepository,
+		EPPImageTag:        EPPImageTag,
 	}
 }
 

@@ -15,6 +15,8 @@ see-also:
 
 ## Goal and Scope
 
+**Phasing:** the configuration alternatives, adapter behavior and implementation checklist below define **Phase 1**. If Option #3 is selected, the [Phase 2 follow-up](#phase-2-mri-embedded-planner-after-option-3) proposes an opt-in MRI-embedded Planner with a different replica decision path. It is not required for Phase 1 and does not change existing independent autoscaling.
+
 Scale prefill and decode independently because their workloads and capacity requirements differ. Users configure each role on `MultiRoleInference` (MRI), while KAITO and KEDA manage the corresponding child resources.
 
 One replica is one **Workspace**, which may span multiple GPUs/nodes. This design supports positive replica bounds and one metric per role, using the existing scaler-supported gauge or histogram type. Scale-to-zero, node scaling, multiple metrics per role and additional metric types are out of scope.
@@ -267,7 +269,7 @@ All options still need ownership-aware replica defaulting, single-writer handoff
 - Keep standalone InferenceSet behavior, existing fixed MRI behavior and the child `/scale` interface compatible. No new resource kind or MRI `/scale` is needed.
 - Before a KAITO downgrade, release autoscaler/external ownership and persist explicit fixed counts while the compatible controller is still running. External ownership is not a safe legacy downgrade target because old schema defaults can turn nil into one. A scaler-only rollback must also release its HPA before another writer takes over.
 
-## Implementation To-do
+## Phase 1 Implementation To-do
 
 Select one MRI configuration option before implementation. The common work below applies to all three; the input-specific work must match the selected option rather than implementing multiple policy sources with precedence rules.
 
@@ -291,6 +293,74 @@ Select one MRI configuration option before implementation. The common work below
 For Option #3, there is only one downstream format: the existing InferenceSet annotations. Standalone InferenceSets keep their current API and behavior without migration. Reject competing MRI policy inputs instead of defining precedence between typed MRI policy and the other MRI options. Upgrade the MRI CRD/admission/controller together before enabling the new MRI fields; the scaler does not need a typed-policy reader or an InferenceSet schema upgrade.
 
 Reuse KEDA's existing ScaledObject/HPA integration; none of these options requires a new KEDA API or upstream KEDA controller changes.
+
+## Phase 2: MRI-Embedded Planner After Option #3
+
+**Follow-up only, contingent on selecting and completing Option #3 in Phase 1.** Phase 1 remains the typed role-policy → existing child annotations → ScaledObject/HPA adapter described above. Phase 2 adds an opt-in, MRI-level decision path; it does not replace Phase 1's independent role autoscaling or expand the Phase 1 implementation scope. No Planner functionality is implemented by this proposal.
+
+### Goal and Minimal API
+
+Coordinate prefill/decode capacity within one MRI rather than letting two independent autoscalers make unrelated decisions. Embed the API at **`spec.scaling.planner`**, above the roles; do **not** add an `InferenceScalingPolicy` CRD for this one-MRI scope. API placement does not require the decision algorithm to live inside the MRI workload reconciler.
+
+The following is a **proposed API excerpt**, not a deployable manifest or currently supported API. Required model, resource and role workload fields are omitted:
+
+```yaml
+apiVersion: kaito.sh/v1alpha1
+kind: MultiRoleInference
+metadata:
+  name: qwen-pd
+spec:
+  roles:
+    - type: prefill
+      # Existing workload configuration omitted.
+      # No replicas or role-level scaling in Planned mode.
+    - type: decode
+      # Existing workload configuration omitted.
+      # No replicas or role-level scaling in Planned mode.
+  scaling:
+    mode: Planned
+    planner:
+      roleBounds:
+        prefill:
+          minReplicas: 1
+          maxReplicas: 4
+        decode:
+          minReplicas: 1
+          maxReplicas: 8
+```
+
+- **`mode: Planned`** explicitly opts into active Planner control, after a safe ownership handoff. With this mode absent, existing fixed/external ownership and Phase 1 role-level scaling remain unchanged; absence must never implicitly activate a Planner.
+- **`roleBounds`** is the sole source of bounds in Planned mode. Validate supported, unique configured roles, complete bounds for both P/D roles, and `1 <= minReplicas <= maxReplicas`; reject empty/incomplete Planner policy, explicit role `replicas`, role-level `scaling`, competing MRI annotation policy or external ownership conflicts. Do not merge competing bounds or add precedence rules.
+- Do not expose **`strategy: Reactive`** in the initial API: the first algorithm is reactive and remains an implementation detail. Likewise, do not require **`controlMode: Advisory`**; read-only shadow evaluation may be an engineering rollout tool, not another public configuration axis. Such evaluation must never obtain replica ownership.
+- Do not require or initially expose **`resourceBudget.maxGPUs`**. Derive each Workspace's GPU requirement from the effective workload resource/topology configuration, not from a duplicate user count or an assumption that TP alone equals total GPUs. Role bounds constrain replicas; they do **not** promise an additional shared GPU cap or a monetary budget. Actual GPU availability is a scheduling/capacity signal, not a user budget.
+
+Joint decisions remain useful without a shared budget: adjust P/D independently, prefer relieving the observed bottleneck, and avoid unnecessary changes to the other role. P:D is not fixed; for example, `(P=2,D=4)` may become `(P=3,D=4)` when prefill pressure increases. This is illustrative, not a promised action for every high-TTFT observation.
+
+### Decision and Execution Boundaries
+
+```text
+MRI.spec.scaling.planner + consistent metrics snapshot
+  → Planner decision module: bounded P/D target counts and reason
+  → one scaling executor: ownership, ordering, readiness and drain
+  → existing child InferenceSet /scale → Workspaces
+```
+
+**Planned roles use this path instead of their Phase 1 HPA writers, not alongside them.** Do not enable managed child auto-provision annotations that recreate a competing ScaledObject/HPA while Planner ownership is active. The Phase 1 annotation adapter remains the permanent path for independently autoscaled roles; it is not converted into a second Planner policy source. No new InferenceSet typed policy or upstream KEDA API is proposed.
+
+- **Metrics and decisions:** start with fresh, coverage-checked prefill queue/token pressure and decode KV/concurrency pressure. Consider readiness, already-desired/pending capacity and in-flight actions before requesting more replicas. TTFT alone is not proof of a prefill bottleneck: routing, KV transfer and decode admission can contribute. Hold on invalid/stale inputs rather than scaling down. Document and test normalization, reactive thresholds, rate limits and stabilization defaults before activation; omitting a public strategy field is not a substitute for defining the algorithm.
+- **One writer:** MRI must preserve omitted role replicas as nil through admission/defaulting and must not overwrite Planner-owned desired counts. A durable, explicit ownership transition must stop/release the old managed autoscaler/HPA before the executor writes; do not silently take over manual/external autoscalers. On leaving Planned mode, release the executor before restoring an explicitly selected fixed or Phase 1 policy. Never inject `replicas: 1` as a handoff target.
+- **Safe execution:** version decisions against MRI UID/generation and the metrics snapshot; reject stale plans and make retries idempotent. Wait for readiness on scale-up. Scale-down requires stopping new assignments, draining active requests/KV transfers and rechecking the plan. If the existing child path cannot guarantee deletion of a drained candidate, hold downscale and resolve that execution capability separately rather than assuming `/scale` alone guarantees safety. Do not assume P/D count changes are atomic.
+- **Capacity and recovery:** retain desired/pending actions across reconciles and controller restarts; do not repeatedly add replicas because a GPU-bound workload remains Pending. Report capacity or drain blockers. Planner does not provision nodes or bypass scheduler constraints.
+- **Status:** report current/desired/ready/pending P/D capacity, ownership, current plan/reason, metric validity and execution blockers under a bounded MRI status view. Keep full metric snapshots and long plan history out of the CR; explicitly assign status fields to controllers to avoid competing updates.
+
+### Phase 2 Delivery and Acceptance
+
+1. Complete Phase 1's persisted-defaulting, single-writer, MRI-child integration and runtime-safety prerequisites; validate that standalone and independent role autoscaling remain unchanged.
+2. Implement the minimal MRI API/admission/generated-code changes and reactive Planner as separate decision/execution modules. Evaluate plans against real telemetry without writes before enabling active ownership.
+3. Test workload identity/generation changes, partial or stale metrics, conflicting writers, explicit mode transitions, pending capacity, partial actions, repeated reconciliation, controller restart and drain timeout. Verify bounds and that no HPA is recreated for an actively Planned role.
+4. Roll out compatible MRI CRD/admission/controllers together. Before disabling/downgrading Planner support, complete an explicit transition to supported fixed or independent ownership while the compatible executor is still running; do not simply remove the new fields.
+
+**Deferred beyond this initial Planner phase:** public strategy/advisory switches, shared GPU budget APIs, independent Policy CRDs, multi-MRI allocation, heterogeneous resource optimization, predictive/performance-model planning and TTFT/ITL SLO APIs. These need explicit requirements and separate designs. Choosing a typed configuration interface does not itself implement a Planner or guarantee latency objectives.
 
 ## References
 

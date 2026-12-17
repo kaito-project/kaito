@@ -1,4 +1,7 @@
-name: Publish ragengine helm chart
+# Legacy: release.yaml now does this in its own run. Kept only because the
+# release pipelines of release-0.12 and release-0.13 dispatch to it; delete it
+# once release-0.13 is out of support.
+name: 'Legacy: Publish ragengine helm chart'
 
 on:
   workflow_dispatch:

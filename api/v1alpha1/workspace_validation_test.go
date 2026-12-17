@@ -498,6 +498,15 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 			expectErrs: true,
 		},
 		{
+			name: "Immutable Count Cannot Be Removed",
+			newResource: &ResourceSpec{},
+			oldResource: &ResourceSpec{
+				Count: pointerToInt(5),
+			},
+			errContent: "field is immutable",
+			expectErrs: true,
+		},
+		{
 			name: "Immutable InstanceType",
 			newResource: &ResourceSpec{
 				InstanceType: "new_type",

@@ -664,7 +664,7 @@ vet: ## Run go vet against code.
 lint: $(GOLANGCI_LINT) ## Run golangci-lint and layout checks against code.
 	$(GOLANGCI_LINT) run -v
 	./hack/verify-accelerator-strings.sh
-	
+
 .PHONY: lint-fix
 lint-fix: $(GOLANGCI_LINT) ## Run golangci-lint against code.
 	$(GOLANGCI_LINT) run --fix

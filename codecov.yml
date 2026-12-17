@@ -1,6 +1,9 @@
 comment:
   layout: "header, diff, flags, components"  # show component info in the PR comment
 
+ignore:
+  - "internal/cachetest/**"
+
 component_management:
   default_rules:  # default rules that will be inherited by all components
     statuses:

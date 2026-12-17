@@ -85,7 +85,7 @@ jobs:
           has() { grep -qE "$@" <<<"${files}" && echo true || echo false; }
           {
             echo "workspace=$(has -v '^(docs|examples|website|hack)/|\.(md|mdx|png|jpg)$')"
-            echo "ragengine=$(has '^(test|internal/rag|internal/controller/ragengine|internal/webhook/ragengine|\.github|presets/ragengine)/')"
+            echo "ragengine=$(has '^(test/rage2e|internal/rag|internal/controller/ragengine|internal/webhook/ragengine|presets/ragengine|charts/kaito/ragengine)/|^\.github/workflows/ragengine-e2e-workflow\.yaml$')"
           } >> "$GITHUB_OUTPUT"
 
   # Required check "run-e2e / e2e-tests-gpuprovisioner": keep the job name.

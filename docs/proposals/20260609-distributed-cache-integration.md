@@ -464,7 +464,8 @@ Register the controller in `cmd/workspace/main.go` behind the feature gate.
 - Define the `kaito.sh/cache-config` annotation constant without changing KAITO
   API types.
 - Resolve the named ConfigMap in the Workspace namespace. If the annotation is
-  absent, caching is disabled.
+  absent, fall back to the cluster-level default attachment (`dacs` in
+  `Opportunistic` mode by default when `distributedCache` and DACS are enabled).
 - Use existing annotation propagation from MultiRoleInference to InferenceSet
   templates and from InferenceSet templates to child Workspaces.
 - Watch ConfigMaps and enqueue only same-namespace workloads that reference the

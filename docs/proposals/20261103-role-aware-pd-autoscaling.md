@@ -296,134 +296,68 @@ Reuse KEDA's existing ScaledObject/HPA integration; none of these options requir
 
 ## Phase 2: Coordinated Scaling
 
-**Follow-up only, contingent on selecting and completing Option #3 in Phase 1.** Phase 1 remains the typed role-policy → existing child annotations → ScaledObject/HPA adapter described above. Phase 2 adds an opt-in, MRI-level decision path; it does not change Phase 1's implementation scope or default behavior. The API, coordinator, collector refactoring and execution protocol below are proposed work, not implemented functionality.
+**Proposed follow-up after completing Option #3; not implemented.** Phase 1 and its default behavior remain unchanged. Coordinated mode makes joint P/D decisions instead of running two independent HPA control loops; it does **not** enforce a fixed P:D ratio.
 
-### Goal and Minimal API
+### API and Policy Reuse
 
-Coordinate prefill/decode capacity within one MRI rather than letting two independent autoscalers make unrelated decisions. Select the behavior with **`spec.scaling.mode: Coordinated`**, while retaining **`spec.roles[].scaling` as the sole per-role policy source**. Do not duplicate bounds in another top-level policy object or add an `InferenceScalingPolicy` CRD for this one-MRI scope. "Coordinated" describes user-visible behavior. Its internal **coordinator** makes the joint scaling decision, and a separate executor applies it; neither component introduces another API mode or a scheduled-scaling feature. API placement does not require the algorithm to live inside the MRI workload reconciler.
-
-Proposed Phase 2 enum: `Independent | Coordinated`. Omitted mode preserves Phase 1 behavior; explicit `Independent` selects that same behavior and does not by itself enable autoscaling on a role without `scaling`. A mode-only top-level object does not contain another metric policy, bounds map, interval or algorithm selector.
+Add the following selector to the Option #3 example, keeping both role policies and workload settings unchanged. This is a configuration fragment, not a complete manifest:
 
 ```yaml
-apiVersion: kaito.sh/v1alpha1
-kind: MultiRoleInference
-metadata:
-  name: phi-4-mini
 spec:
   scaling:
     mode: Coordinated
-  labelSelector:
-    matchLabels:
-      apps: phi-4-mini
-  model:
-    name: microsoft/Phi-4-mini-instruct
-  roles:
-  - type: prefill
-    instanceType: Standard_NC24ads_A100_v4
-    scaling:
-      minReplicas: 1
-      maxReplicas: 8
-      metric:
-        name: vllm:num_requests_waiting
-        type: Gauge
-        scaleUpThreshold: 8
-        scaleDownThreshold: 1
-  - type: decode
-    instanceType: Standard_NC24ads_A100_v4
-    scaling:
-      minReplicas: 2
-      maxReplicas: 16
-      metric:
-        name: vllm:num_requests_running
-        type: Gauge
-        scaleUpThreshold: 24
-        scaleDownThreshold: 4
 ```
 
-This is the same role policy as the Phase 1 examples, with only the coordinated-mode selector added. Neither role sets `replicas`. Thresholds are illustrative, not recommended defaults. The model, selector and per-role instance types are retained from Option #3.
+- `spec.scaling.mode` accepts `Independent | Coordinated`. Omission or `Independent` preserves Phase 1, including existing fixed/default/external behavior for roles without `scaling`; mode alone does not enable autoscaling.
+- `roles[].scaling` remains the sole policy source. Reuse its bounds, selected Gauge/Histogram metric, thresholds and Histogram-only window/default. Apply the same complete-policy validation; do not duplicate policy at the top level or add a new policy CRD.
+- Initial coordinated scope requires exactly the supported prefill/decode pair, both with valid policies and no explicit `replicas`. Keep replicas nil after defaulting/persistence. Reject incomplete pairs, unsupported modes, competing MRI annotation inputs and fixed/independent role mixtures; reject detectable external-writer conflicts or block activation.
 
-| Configuration | Policy consumer and replica writer |
-| --- | --- |
-| Mode omitted or `Independent`; role has valid `scaling` | Phase 1 projection to child annotations → ScaledObject/HPA; the role's HPA owns its child's `/scale` |
-| Mode omitted or `Independent`; role has no `scaling` | Existing fixed/default/external-ownership behavior; setting the mode does not opt it into managed autoscaling |
-| Mode `Coordinated`; both P/D roles have valid `scaling` and no `replicas` | Read-only metric collection → coordinator → dedicated scaling executor; the executor is the sole writer for both children |
-| Mode `Coordinated`; incomplete P/D policy, explicit role `replicas`, or competing external writer | Reject admission when detectable; otherwise block activation and report a conflict without changing desired counts |
-
-**Initial coordinated scope:** require exactly the supported `prefill` and `decode` pair, each with a complete typed `scaling` policy. Do not mix a coordinated role with a fixed or independently HPA-owned role in this first version. Reject unsupported modes, missing/empty role policies and competing annotation-based MRI inputs; do not silently infer another policy or downgrade to independent scaling.
-
-**Reuse every accepted role field:**
-
-| Existing role field | Independent mode | Coordinated mode |
-| --- | --- | --- |
-| `minReplicas` / `maxReplicas` | Existing ScaledObject/HPA bounds via annotations | Hard per-role bounds for plans and executor validation; the only bounds source |
-| `metric.name` / `metric.type` | Existing scaler collection and aggregation | The same selected signal and supported Gauge/Histogram semantics feed that role's candidate decision |
-| `metric.scaleUpThreshold` / `scaleDownThreshold` | Existing upper/lower threshold policy | The same upper/lower meanings generate role-local expand/hold/shrink candidates before coordination |
-| `metric.metricCacheWindow` | Existing Histogram window/default | The same Histogram window/default; forbidden on Gauge |
-
-Do not accept a role's metric configuration and then ignore it in favor of a hard-coded coordinator metric. Readiness, pending capacity and implementation-defined cross-role workload/backpressure signals may **constrain, defer or order** the candidates. They are not another user metric list or a replacement for the configured thresholds. A role-local candidate does not guarantee an immediate replica change; report why coordination held or limited it. Avoid adding user-facing raw-metric dictionaries, threshold maps, topology/resource-budget blocks or a generic autoscaling framework in this phase.
-
-### Shared Metrics, Separate Decision and Actuation Paths
-
-Reuse collection and aggregation, **not two active HPA control loops**:
+### Decision Path
 
 ```text
-Independent (Phase 1):
-  roles[].scaling → MRI-owned child annotations
-    → existing scaler metrics + ScaledObject/KEDA/HPA
-    → each child InferenceSet /scale → Workspaces
-
-Coordinated (Phase 2):
-  roles[].scaling + P/D child identity
-    → shared read-only collection/cache/aggregation
-    → validated P/D snapshot + readiness/pending/action state
-    → coordinator: role-local candidates → one coordinated (targetP, targetD) plan
-    → scaling executor: ownership, bounds, readiness and drain gates
-    → both child InferenceSet /scale endpoints → Workspaces
+roles[].scaling + P/D child identities
+  → shared read-only collection/cache/aggregation
+  → validated P/D snapshot + Ready/Pending/action state
+  → coordinator: role-local candidates → (targetP, targetD) plan
+  → single scaling executor → both child InferenceSet /scale → Workspaces
 ```
 
-The existing `keda-kaito-scaler` contains reusable building blocks in [`pkg/metricsource`](https://github.com/kaito-project/keda-kaito-scaler/tree/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/metricsource), [`MetricCache`](https://github.com/kaito-project/keda-kaito-scaler/blob/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/scaler/metric_cache.go) and [`pkg/aggregator`](https://github.com/kaito-project/keda-kaito-scaler/tree/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/aggregator). These are implementation references, not an already stable cross-controller API. Prefer extracting/versioning shared collection and aggregation code behind a read-only interface used by both paths. Preserve existing source discovery and role/child selectors, and regression-test standalone and independent-mode behavior. If a separate collector service is chosen instead, specify and version its read-only snapshot contract; do not retain active ScaledObjects merely to obtain metrics.
+**Reuse metrics, not active HPAs.** Extract/version the existing scaler's [`metricsource`](https://github.com/kaito-project/keda-kaito-scaler/tree/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/metricsource), [`MetricCache`](https://github.com/kaito-project/keda-kaito-scaler/blob/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/scaler/metric_cache.go) and [`aggregator`](https://github.com/kaito-project/keda-kaito-scaler/tree/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/aggregator) behind a shared read-only interface, or define a versioned collector service. Preserve source/role selectors and independent-mode semantics; collection must work without ScaledObjects/HPAs. A KEDA `GetMetrics` response alone is not a complete snapshot.
 
-The KEDA `GetMetrics` response is not by itself a complete coordinated-scaling snapshot contract. The coordinator also needs source timestamps, successful/expected metric coverage, window validity, readiness and pending capacity. Refactor collector lifecycle/discovery where it currently depends on ScaledObject existence; coordinated collection must continue when the managed ScaledObjects and HPAs are absent. Do not create another InferenceSet policy schema or require a new upstream KEDA API.
+Bind observations to MRI UID/generation, child UIDs and policy revision; include timestamps/window validity, successful/expected Workspace coverage, desired/Ready/Pending counts and in-flight actions. Bound freshness and P/D sampling skew. Invalidate incompatible samples on policy/source changes and warm the window after changes or restart. Preserve Gauge aggregation and Histogram **`Δsum / Δcount`**, not percentiles; explicitly handle resets, missing contributors and empty/incomplete windows.
 
-**Snapshot contract:** bind both role observations to MRI UID/generation, child UID, metric policy revision and observation time. Record aggregation/window start and end, observed versus expected Workspace coverage, desired/Ready/Pending counts, and in-flight action identifiers. Bound freshness and P/D sampling skew; a missing or stale value is **unknown, not zero**. On a policy/source change, invalidate incompatible cached samples and warm the required window before making a decision. A restart must not reinterpret a partial window as valid low load.
+The coordinator never writes replicas. It follows three rules:
 
-Preserve the existing Gauge aggregation and Histogram window behavior. Histogram values use valid counter deltas **`Δsum / Δcount`**, not a percentile; handle resets, missing contributors, no observations and incomplete windows explicitly. `metricCacheWindow` omission keeps the existing scaler default. TTFT and queue time can include prefill service, routing, admission, KV-transfer or downstream decode pressure; latency alone does not identify which role to expand. Additional attribution/backpressure signals require a documented source and validity contract; unavailable signals must not be fabricated or treated as zero.
+1. **Validate before deciding.** If either role's required snapshot is invalid, issue no new plan and report why (**all-or-hold**). Missing data is unknown, not zero; already-started drains still need safe completion or cancellation.
+2. **Honor each role's policy.** Above the upper threshold, propose expansion; below the lower threshold for the stabilization period, propose contraction; otherwise hold. Specify/test normalization, steps, hysteresis and rate limits—reusing metrics does not reproduce HPA recommendation logic. Keep targets within role bounds.
+3. **Coordinate candidates.** Valid readiness/backpressure signals may constrain, defer or order candidates, not replace configured metrics. Do not repeatedly expand while requested capacity is Pending, or expand Prefill solely from queue/TTFT when Decode backpressure is the constraint. Any Decode expansion must also be supported by its configured signal. Define mixed expand/shrink handling and avoid simultaneous P/D shrink initially; report target/hold reasons. Additional signals require documented sources and validity.
 
-### Coordinated Decision and Scaling Executor
+For example, a valid Prefill expansion with Decode headroom and no pending action can change `(P=2,D=4)` to `(3,4)`. If P desired is already 3 but only 2 are Ready, do not request a fourth merely because the same queue persists. These are examples, not default steps or performance guarantees.
 
-The coordinator is a decision component, not a second workload reconciler. It never writes replicas directly. Keep reconciliation, decision and execution separate even if deployed in one controller process.
+### Execution and Safety
 
-1. **Build one eligible observation.** Validate identities, current generation/policy revision, metric coverage, freshness/skew and readiness. Start the initial version with an all-or-hold rule: if either role's required snapshot is invalid, issue no new scaling plan and report the missing prerequisite. Do not scale down from absent metrics. Finish or safely abort an already-started drain through its own execution state machine rather than forgetting it.
-2. **Generate role-local candidates from the reused policy.** Above the upper threshold, propose expansion; below the lower threshold for the stabilization period, propose contraction; otherwise hold. Use the existing metric units/normalization and readiness gates. Extract or explicitly specify and test the role-local recommendation logic, including step limits, hysteresis and stabilization; importing a collector or threshold alone does not reproduce HPA behavior. Keep the final targets within each role's bounds. Equivalent observations must generate equivalent local candidates; the coordinator is the intentional source of differences in the final plan.
-3. **Coordinate the pair.** Consider both candidates, downstream readiness/backpressure and actions already in flight. Do not append another expansion on every poll while previously requested capacity is still Pending. Do not expand Prefill solely because its queue is high when valid signals show Decode admission/backpressure is the constraint; hold or sequence Prefill behind a configured-signal-supported Decode expansion. A Prefill expansion does not require a fixed-ratio Decode expansion. Report the observations and reason supporting the chosen target pair or hold. Define behavior for mixed expand/shrink candidates and avoid simultaneous shrink of both roles in the initial executor.
-4. **Emit a bounded, expiring plan.** Include MRI UID/generation, policy revision, both child UIDs, observed desired counts, target counts, decision reasons, plan ID and expiry. Reject a plan if those preconditions have changed. Store enough execution state in status (exact fields to be designed) for restart recovery and pending-action observability; never mutate spec to store runtime observations.
-5. **Execute with one owner.** The scaling executor rechecks ownership, identities, freshness, bounds and action state before writing each child's `/scale`. Writes to two children are **not atomic**: record partial completion, reconcile idempotently and re-evaluate changed conditions before applying the remainder. Do not blindly replay a stale pair or roll back capacity already carrying traffic. Wait for requested capacity to become Ready before treating it as available, and surface unschedulable capacity instead of growing the desired count without bound.
-6. **Drain before shrinking.** Remove a selected Workspace from new assignments, confirm requests and KV transfers are drained, then coordinate its removal. A lower `/scale` value alone does not guarantee that the drained Workspace is the one deleted. If the underlying runtime cannot enforce that target-selection/drain relationship, keep downscale blocked and report it until the integration exists. Unknown, stale or timed-out drain state is not successful completion.
+- **One executor, no competing writers.** Neither the coordinator nor the MRI workload reconciler writes coordinated replicas. The executor rechecks ownership, identities, policy/generation, bounds, action state and plan freshness before each write. Bind plans to these preconditions, observed/target counts, an ID, reasons and expiry; invalidate them when preconditions change.
+- **Recoverable execution.** The two `/scale` writes are not atomic. Persist enough state in status, not spec, for idempotent partial-plan and restart recovery; re-evaluate before completing the remainder instead of replaying stale plans or rolling back serving capacity. Count capacity only when Ready and report unschedulable/Pending failures.
+- **Drain before removal.** Stop new assignments to the selected Workspace, confirm requests and KV transfers have drained, then ensure that this same Workspace is removed. A lower `/scale` alone does not guarantee this. Block downscale when targeted drain/removal is unavailable or drain state is unknown, stale or timed out; tighter bounds do not bypass draining.
 
-For example, with current desired `(P=2,D=4)`, a valid Prefill expansion candidate, available Decode headroom and no pending Prefill action can produce `(3,4)`; the exact candidate step remains governed by the tested role-local rule. If desired P is already 3 but only 2 are Ready, do not request a fourth merely because the same queue signal persists. These illustrate coordinated state handling, not a new default ratio, threshold or unimplemented performance guarantee.
+### Ownership Handoff and Compatibility
 
-The design must specify maximum decision age, stabilization/rate limits, pending-action expiry and failure reporting before shipping. Keep them implementation-defined in the initial API rather than adding speculative user-facing knobs. The executor does not create/delete nodes, provision GPUs, change tensor/pipeline parallelism or directly manage an external autoscaler's resources. Separate infrastructure mechanisms remain responsible for satisfying scheduling demand.
+| Transition | Required order |
+| --- | --- |
+| Independent → Coordinated | Validate policies/controllers; stop MRI-managed auto-provision/recreation; retire only MRI-owned ScaledObjects/HPAs and confirm their write path is inactive; preserve current counts; acquire executor ownership and valid snapshots before planning. Do not reset to minima. |
+| Coordinated → Independent | Stop plans, quiesce writes and finish/safely cancel drains; release executor ownership; then restore Phase 1 annotation projection and managed HPAs using the same role policies. |
 
-### Replica Ownership, Validation and Compatibility
+Gate annotation projection and scaler reconciliation by mode **and handoff state**; coordinated mode must not retain an active MRI-managed auto-provision gate. A leader lease or mode edit alone does not fence an HPA. If ownership or the destination controller cannot be confirmed, block the transition and preserve safe capacity; never silently adopt/delete manual or external autoscalers. Persist transition state for recovery and expose ownership, target/scheduled/Ready capacity and blocked reasons.
 
-- **Role policies are valid in both modes.** Apply the existing complete-policy validation to each role: positive ordered bounds (`1 <= minReplicas <= maxReplicas`), one supported Gauge/Histogram metric, finite nonnegative lower threshold strictly below the upper threshold, and the same Histogram-only window rules. Bounds and metrics stay under `roles[].scaling`; do not introduce a second bounds source or mode-dependent precedence. Coordinated mode adds pair eligibility and ownership checks, not another policy format.
-- **Preserve omitted replicas.** Both modes require autoscaled role `replicas` to remain nil after admission/persistence. A valid role policy suppresses the legacy default one. The MRI workload controller does not overwrite desired counts managed by HPA or the coordinated executor. A transition to fixed counts requires explicit targets, as in Phase 1; dropping mode alone does not disable role autoscaling.
-- **Gate annotation projection by mode and handoff state.** In independent mode, preserve Phase 1 projection and ScaledObject behavior. In coordinated mode, do not emit or retain an active MRI-managed auto-provision gate. Prevent the MRI/scaler reconcilers from recreating managed ScaledObjects/HPAs during handoff; remove only MRI-owned managed policy/resources. Read-only collection uses the parent role policy and bound child identities rather than an active HPA as its opt-in. Preserve unrelated metadata and standalone behavior.
-- **Exactly one writer.** One explicit executor owns both children in coordinated mode. Neither the coordinator nor the MRI workload reconciler writes their replicas, and the former independent HPAs must be inactive before executor activation. A controller leader election/lease alone does not fence an HPA; use a verifiable mode-transition protocol and report conflicts with manual/external writers instead of silently adopting or deleting them.
-- **Independent → coordinated:** validate both policies and compatible controllers, stop managed auto-provision/recreation, then retire only the MRI-owned ScaledObjects/HPAs and confirm their replica-writing path is quiescent. Preserve the observed counts while acquiring executor ownership and collecting valid snapshots. Do not reset children to role minima. If quiescence/ownership cannot be confirmed, keep activation blocked; an API mode change is not proof of completed handoff.
-- **Coordinated → independent:** stop new plans, quiesce in-flight writes and resolve or safely cancel drain actions; release executor ownership before projecting policies and enabling the managed HPAs. Use the same `roles[].scaling` values without moving them into another object. If a destination policy or controller is unavailable, report the blocked transition and retain safe capacity rather than enabling two writers or inventing a fixed replica count.
-- **Changes and recovery:** invalidate plans when MRI generation, policy revision, child identity or ownership changes. Revalidate bounds before every write; a tightened maximum below current desired capacity still requires safe contraction, not immediate deletion. Reconcile partially executed actions and transitions after restart, and never rely on process memory alone for fencing. Keep target/scheduled/Ready distinctions observable in status.
-- **Backward compatibility and downgrade:** existing fixed MRIs and Phase 1 role policies retain their behavior when mode is omitted. Before a downgrade that lacks coordinated mode, use a compatible controller to complete handoff to supported independent mode or explicit fixed counts. Unknown fields being pruned is not a safe handoff. Preserve the existing standalone InferenceSet API, annotation contract and `/scale` endpoint; no MRI `/scale` or new resource kind is needed.
+Dropping mode selects Independent, not fixed replicas; fixed-count handoff still requires explicit targets. Before downgrading to a version without coordinated support, complete a supported handoff—unknown-field pruning is not safe. Preserve standalone APIs, unrelated metadata and Phase 1 behavior. No MRI `/scale`, new InferenceSet policy schema or upstream KEDA API is needed. Node/GPU provisioning and tensor/pipeline parallelism changes remain out of scope.
 
-### Phase 2 Implementation To-do
+### Implementation and Validation
 
-- [ ] **MRI API, CRDs, admission and examples:** add optional `spec.scaling.mode` (`Independent | Coordinated`) and document omission semantics. Reuse unchanged role `scaling`; require a complete supported P/D pair for coordinated mode, reject explicit role replicas and competing policies, and preserve ownership-aware defaults. Keep base and Helm schemas/generated code aligned. Do not add a top-level bounds map or duplicate role metric settings.
-- [ ] **Shared read-only metric path:** extract/version collection, caching and Gauge/Histogram aggregation from the existing scaler or define a versioned read-only service. Decouple coordinated discovery/lifecycle from ScaledObject existence; bind data to the correct MRI/child/role. Add timestamps, coverage, window validity and reset handling without changing independent-mode metric semantics.
-- [ ] **Snapshot and Coordinated Decision:** implement validation and all-or-hold behavior, per-role candidates that honor every accepted policy field, coordinated readiness/backpressure checks, bounded/expiring plans and explicit reasons. Specify/test role-local normalization, steps, stabilization and rate limits rather than assuming a KEDA metric response implements an HPA algorithm.
-- [ ] **Single-writer executor and handoff:** implement ownership transitions, prevention of ScaledObject recreation, preconditioned `/scale` writes, partial-plan recovery, pending-capacity tracking and status. Recheck identities/generation/policy before actions. Integrate with tested targeted drain/removal semantics; block downscale when unavailable. Do not make the MRI workload reconciler a replica writer for managed roles.
-- [ ] **API and policy-reuse tests:** cover omitted/Independent compatibility, coordinated pair validation, nil replica persistence, unsupported mode/input rejection and bounds/metric edits. Show that switching modes retains the same role policies, that every accepted threshold/window affects candidates, and that policy changes invalidate incompatible metric windows and stale plans. Test both Gauge and Histogram against independent collection/aggregation fixtures.
-- [ ] **Decision and execution tests:** cover stale/missing/skewed snapshots, incomplete histogram windows and counter resets, Pending versus Ready, asymmetric bottlenecks, mixed candidates, deferred expansions, bounded actions, maximum shrink under drain constraints and no duplicate expansion while an action is pending. Exercise partial P/D writes, plan expiry, child recreation, controller restart, handoff failures and attempted ScaledObject recreation. Verify one writer throughout both transition directions and preserve standalone autoscaling behavior.
-- [ ] **Runtime validation and user documentation:** document component placement, metric-source coverage, ownership/status/drain contracts and compatible versions. Demonstrate coordinated versus independent decisions under the same role policies and workload, with source-attributed bottlenecks and no claim that an API choice alone improves performance. Test rollout and downgrade before exposing the new mode.
+- [ ] Add mode to MRI API/base and Helm CRDs, generated code, admission and examples; retain role validation and ownership-aware defaults.
+- [ ] Implement the read-only snapshot path, coordinator, executor and recoverable handoff protocol. Define component placement, status/drain contracts, decision age, stabilization/rate limits and pending-action expiry before shipping; avoid speculative user-facing knobs.
+- [ ] Test policy reuse and Gauge/Histogram equivalence, nil replicas, invalid inputs, stale/skewed/missing data, counter resets and incomplete windows; test asymmetric bottlenecks, mixed candidates and Pending deduplication.
+- [ ] Test bounds/policy edits, expired plans, partial writes, child recreation, restart, targeted drain/removal and both handoff directions, including attempted HPA recreation and external conflicts. Verify single-writer ownership and standalone/Independent regression behavior.
+- [ ] Validate rollout/downgrade and compare modes under the same role policies/workload. Document observed behavior without assuming that an API change improves performance.
 
 ## References
 

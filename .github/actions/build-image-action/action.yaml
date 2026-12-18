@@ -201,13 +201,12 @@ runs:
           PLATFORM_ARGS=(--platform linux/amd64)
         fi
 
-        # Build and push to both registries
+        # GHCR holds only the builds from main, under their content hash.
         docker buildx build \
           --builder img-builder \
           "${BUILD_ARGS[@]}" \
           "${PLATFORM_ARGS[@]}" \
           -t $ACR_NAME.azurecr.io/$IMAGE_NAME:$MODEL_TAG \
-          -t ghcr.io/kaito-project/kaito/kaito-$MODEL_NAME:$MODEL_TAG \
           -o type=image,push=true,compression=zstd \
           -f "$DOCKERFILE" .
       shell: bash

@@ -49,6 +49,7 @@ import (
 	"github.com/kaito-project/kaito/api/v1beta1"
 	"github.com/kaito-project/kaito/internal/estimator/nodesestimator"
 	"github.com/kaito-project/kaito/internal/featuregates"
+	"github.com/kaito-project/kaito/internal/image"
 	"github.com/kaito-project/kaito/internal/inference"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming"
 	"github.com/kaito-project/kaito/internal/inference/modelstreaming/registry"
@@ -57,7 +58,6 @@ import (
 	"github.com/kaito-project/kaito/internal/k8s/resources"
 	byoprovisioner "github.com/kaito-project/kaito/internal/nodeprovision/byo-provisioner"
 	"github.com/kaito-project/kaito/internal/testutil"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	"github.com/kaito-project/kaito/pkg/consts"
 	"github.com/kaito-project/kaito/pkg/estimator"
 )
@@ -2061,7 +2061,8 @@ func TestSetWorkspaceCondition(t *testing.T) {
 
 func TestShouldUpgradeBaseImage(t *testing.T) {
 	t.Setenv("PRESET_REGISTRY_NAME", "mcr.microsoft.com/aks/kaito")
-	baseTag, err := inference.GetBaseImageTag(catalog.MustGet("base"))
+	t.Setenv(image.BaseImageTagEnv, "0.0.9")
+	baseTag, err := inference.GetBaseImageTag(image.BaseImage("base"))
 	require.NoError(t, err)
 	baseImage := "mcr.microsoft.com/aks/kaito/kaito-base:" + baseTag
 	tests := []struct {
@@ -2290,7 +2291,7 @@ func TestShouldUpgradeBaseImage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := shouldUpgradeBaseImage(tt.ws, tt.existing, tt.desired, catalog.MustGet("base"))
+			got := shouldUpgradeBaseImage(tt.ws, tt.existing, tt.desired, image.BaseImage("base"))
 			assert.Equal(t, tt.expect, got)
 		})
 	}
@@ -2402,6 +2403,19 @@ func TestDetectInferencePodFailure(t *testing.T) {
 	oomContainer := func(name string) corev1.ContainerStatus {
 		return corev1.ContainerStatus{Name: name, LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}
 	}
+	const adapterCause = `adapter "sql": /mnt/adapter/sql/adapter_config.json is missing`
+	const adapterMessage = "LoRAAdapterInvalid: " + adapterCause
+	const expectedAdapterMessage = `container "infer" has an invalid LoRA adapter: ` + adapterCause
+	terminated := func(message string) *corev1.ContainerStateTerminated {
+		return &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1, Message: message}
+	}
+	crashLoopContainer := func(name, lastMessage string) corev1.ContainerStatus {
+		return corev1.ContainerStatus{
+			Name:                 name,
+			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+			LastTerminationState: corev1.ContainerState{Terminated: terminated(lastMessage)},
+		}
+	}
 
 	t.Run("LMCache failures", func(t *testing.T) {
 		testcases := map[string]struct {
@@ -2441,8 +2455,9 @@ func TestDetectInferencePodFailure(t *testing.T) {
 
 	t.Run("container-level failures", func(t *testing.T) {
 		testcases := map[string]struct {
-			pods           *corev1.PodList
-			expectedReason string
+			pods            *corev1.PodList
+			expectedReason  string
+			expectedMessage string
 		}{
 			"image pull backoff": {
 				pods:           podList(corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{waitingContainer("infer", "ImagePullBackOff")}}}),
@@ -2459,6 +2474,39 @@ func TestDetectInferencePodFailure(t *testing.T) {
 			"oom killed": {
 				pods:           podList(corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{oomContainer("infer")}}}),
 				expectedReason: inferenceReasonOOMKilled,
+			},
+			"lora adapter invalid on first crash": {
+				pods: podList(corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+					{Name: "infer", State: corev1.ContainerState{Terminated: terminated(adapterMessage + "\n")}},
+				}}}),
+				expectedReason:  inferenceReasonLoRAAdapterInvalid,
+				expectedMessage: expectedAdapterMessage,
+			},
+			"lora adapter invalid in crash loop": {
+				pods:            podList(corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{crashLoopContainer("infer", adapterMessage)}}}),
+				expectedReason:  inferenceReasonLoRAAdapterInvalid,
+				expectedMessage: expectedAdapterMessage,
+			},
+			"lora adapter invalid takes precedence over another crash loop": {
+				pods: podList(
+					corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{crashLoopContainer("infer", "Traceback: boom")}}},
+					corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{crashLoopContainer("infer", adapterMessage)}}},
+				),
+				expectedReason:  inferenceReasonLoRAAdapterInvalid,
+				expectedMessage: expectedAdapterMessage,
+			},
+			"oom takes precedence over lora adapter invalid": {
+				pods: podList(corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+					crashLoopContainer("infer", adapterMessage),
+					oomContainer("sidecar"),
+				}}}),
+				expectedReason: inferenceReasonOOMKilled,
+			},
+			"other crash stays crash loop backoff": {
+				pods: podList(corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+					crashLoopContainer("infer", "LoRA adapter preflight failed: LoRAAdapterInvalid: mentioned mid-message"),
+				}}}),
+				expectedReason: inferenceReasonCrashLoopBackOff,
 			},
 			"container start config error": {
 				pods:           podList(corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{waitingContainer("infer", "CreateContainerConfigError")}}}),
@@ -2482,8 +2530,11 @@ func TestDetectInferencePodFailure(t *testing.T) {
 		}
 		for name, tc := range testcases {
 			t.Run(name, func(t *testing.T) {
-				reason, _ := detectContainerFailure(tc.pods)
+				reason, message := detectContainerFailure(tc.pods)
 				assert.Equal(t, tc.expectedReason, reason)
+				if tc.expectedMessage != "" {
+					assert.Equal(t, tc.expectedMessage, message)
+				}
 			})
 		}
 	})

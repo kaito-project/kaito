@@ -48,6 +48,9 @@ const (
 	ReasonContainerStartError = "ContainerStartError"
 	// ReasonContainerCrashLoopBackOff reports an inference container that keeps crashing.
 	ReasonContainerCrashLoopBackOff = "ContainerCrashLoopBackOff"
+	// ReasonLoRAAdapterInvalid reports a vLLM inference container that exits because a declared LoRA adapter is
+	// unusable. Consumers key on it, so it must not change.
+	ReasonLoRAAdapterInvalid = "LoRAAdapterInvalid"
 	// ReasonSASTokenFetchFailed reports a model streaming init container that cannot obtain a SAS token.
 	ReasonSASTokenFetchFailed = "SASTokenFetchFailed"
 	// ReasonModelBundleMismatch reports a streamed model bundle that does not match the deployment's configuration.
@@ -132,6 +135,7 @@ func IsTerminatedReason(reason string) bool {
 		ReasonImagePullError,
 		ReasonContainerStartError,
 		ReasonContainerCrashLoopBackOff,
+		ReasonLoRAAdapterInvalid,
 		ReasonSASTokenFetchFailed,
 		ReasonModelBundleMismatch,
 		ReasonModelStreamingStorageClassNotFound,

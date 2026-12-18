@@ -42,14 +42,16 @@ import (
 	"github.com/kaito-project/kaito/api/env"
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
 	"github.com/kaito-project/kaito/api/v1beta1"
+	iaccel "github.com/kaito-project/kaito/internal/accelerator"
+	acceleratorcpu "github.com/kaito-project/kaito/internal/accelerator/cpu"
 	"github.com/kaito-project/kaito/internal/cache"
 	"github.com/kaito-project/kaito/internal/estimator/nodesestimator"
 	"github.com/kaito-project/kaito/internal/featuregates"
 	"github.com/kaito-project/kaito/internal/image"
-	"github.com/kaito-project/kaito/internal/k8s/nodes"
 	"github.com/kaito-project/kaito/internal/manifests"
 	"github.com/kaito-project/kaito/internal/manifests/builder"
 	"github.com/kaito-project/kaito/internal/testutil"
+	"github.com/kaito-project/kaito/pkg/accelerator"
 	"github.com/kaito-project/kaito/pkg/accelerator/nvidia"
 	"github.com/kaito-project/kaito/pkg/catalog"
 	"github.com/kaito-project/kaito/pkg/consts"
@@ -58,7 +60,7 @@ import (
 )
 
 func getCPUVLLMImageName() string {
-	presetObj := catalog.MustGet("base-cpu")
+	presetObj := image.BaseImage("base-cpu")
 	return image.PresetImageName(presetObj.Registry, presetObj.Name, presetObj.Tag)
 }
 
@@ -85,7 +87,7 @@ var wsl2PinMemoryEnvVar = corev1.EnvVar{
 
 func TestGeneratePresetInference(t *testing.T) {
 	testutil.RegisterTestModel()
-	baseImage := catalog.MustGet("base")
+	baseImage := image.BaseImage("base")
 	baseImageName := fmt.Sprintf("test-registry/kaito-base:%s", baseImage.Tag)
 	testcases := map[string]struct {
 		workspace       *v1beta1.Workspace
@@ -171,6 +173,9 @@ func TestGeneratePresetInference(t *testing.T) {
 			hasAdapters:    true,
 			expectedVolume: "adapter-volume",
 			expectedEnvVars: []corev1.EnvVar{flashInferSamplerEnvVar, {
+				Name:  expectedAdaptersEnvName,
+				Value: "Adapter-1",
+			}, {
 				Name:  "Adapter-1",
 				Value: "0.5",
 			}},
@@ -1514,7 +1519,7 @@ func TestDefaultTolerations(t *testing.T) {
 				if toleration.Key == manifests.SpotInstanceKey && toleration.Value == manifests.SpotInstanceValue {
 					hasSpot = true
 				}
-				if toleration.Key == nodes.CapacityNvidiaGPU || (toleration.Key == v1beta1.LabelSKU && toleration.Value == v1beta1.SKUGPU) {
+				if toleration.Key == nvidia.ResourceGPU || (toleration.Key == v1beta1.LabelSKU && toleration.Value == v1beta1.SKUGPU) {
 					hasGPU = true
 				}
 				if toleration.Key == v1beta1.LabelSKU && toleration.Value == v1beta1.SKUCPU {
@@ -1542,7 +1547,7 @@ func TestApplyCPUDedicatedPlacement(t *testing.T) {
 	cpuWS.Resource = v1beta1.ResourceSpec{InstanceType: "Standard_D16s_v6"}
 
 	spec := &corev1.PodSpec{}
-	applyCPUDedicatedPlacement(cpuWS, spec, true)
+	applyExclusivePlacement(cpuWS, spec, iaccel.ForType(accelerator.TypeCPU))
 	if spec.Affinity == nil || spec.Affinity.PodAntiAffinity == nil {
 		t.Fatalf("expected pod anti-affinity to be configured")
 	}
@@ -1553,18 +1558,18 @@ func TestApplyCPUDedicatedPlacement(t *testing.T) {
 	if terms[0].TopologyKey != corev1.LabelHostname {
 		t.Fatalf("topologyKey = %q, want %q", terms[0].TopologyKey, corev1.LabelHostname)
 	}
-	if got := terms[0].LabelSelector.MatchLabels[cpuInferenceWorkloadLabel]; got != "true" {
+	if got := terms[0].LabelSelector.MatchLabels[acceleratorcpu.LabelExclusiveWorkload]; got != "true" {
 		t.Fatalf("CPU workload selector = %q, want true", got)
 	}
 
 	require.NotNil(t, terms[0].NamespaceSelector, "CPU exclusivity must span all namespaces")
 	require.Empty(t, terms[0].NamespaceSelector.MatchLabels)
 	standaloneSpec := &corev1.PodSpec{}
-	applyCPUDedicatedPlacement(&v1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-b"}}, standaloneSpec, true)
+	applyExclusivePlacement(&v1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-b"}}, standaloneSpec, iaccel.ForType(accelerator.TypeCPU))
 	if standaloneSpec.Affinity == nil || standaloneSpec.Affinity.PodAntiAffinity == nil {
 		t.Fatalf("expected standalone cpu workspace to get pod anti-affinity")
 	}
-	if got := standaloneSpec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchLabels[cpuInferenceWorkloadLabel]; got != "true" {
+	if got := standaloneSpec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchLabels[acceleratorcpu.LabelExclusiveWorkload]; got != "true" {
 		t.Fatalf("CPU workload selector = %q, want true", got)
 	}
 }
@@ -1987,7 +1992,7 @@ func TestInjectLMCacheSidecar(t *testing.T) {
 	spec := &corev1.PodSpec{
 		Containers: []corev1.Container{{
 			Name:    "workspace",
-			Image:   GetBaseImageName(catalog.MustGet("base")),
+			Image:   GetBaseImageName(image.BaseImage("base")),
 			Command: []string{"/bin/sh", "-c", "python3 /workspace/vllm/inference_api.py --tensor-parallel-size=2"},
 			VolumeMounts: []corev1.VolumeMount{{
 				Name: "config-volume", MountPath: manifests.DefaultConfigMapMountPath,
@@ -1995,13 +2000,13 @@ func TestInjectLMCacheSidecar(t *testing.T) {
 		}},
 	}
 
-	injectLMCacheSidecar(spec, "workspace", "2")
+	injectLMCacheSidecar(spec, "workspace", "2", iaccel.ForType(accelerator.TypeNVIDIA).SharedDeviceEnv())
 
 	assert.Nil(t, spec.RuntimeClassName)
 	require.Len(t, spec.InitContainers, 1)
 	sidecar := spec.InitContainers[0]
 	assert.Equal(t, lmCacheSidecarName, sidecar.Name)
-	assert.Equal(t, GetBaseImageName(catalog.MustGet("base")), sidecar.Image)
+	assert.Equal(t, GetBaseImageName(image.BaseImage("base")), sidecar.Image)
 	require.NotNil(t, sidecar.RestartPolicy)
 	assert.Equal(t, corev1.ContainerRestartPolicyAlways, *sidecar.RestartPolicy)
 	assert.Empty(t, sidecar.Resources.Requests)
@@ -2109,6 +2114,7 @@ func TestConfigureLMCacheSidecarReturnsConfigErrors(t *testing.T) {
 			modifier := ConfigureLMCacheSidecar(&lmCacheResolvedConfig{
 				runtimeName: pkgmodel.RuntimeNameVLLM,
 				runParams:   map[string]string{"tensor-parallel-size": "1"},
+				driver:      iaccel.ForType(accelerator.TypeNVIDIA),
 			})
 
 			err := modifier(&builder.WorkspaceGeneratorContext{
@@ -2567,21 +2573,21 @@ func TestPresetInferenceRuntimeImages(t *testing.T) {
 			ws := testutil.MockWorkspaceWithPresetVLLM.DeepCopy()
 			ws.Resource.InstanceType = tc.instanceType
 			ws.Annotations = map[string]string{v1beta1.AnnotationWorkspaceRuntime: tc.runtime}
-			image, err := GetDesiredInferenceImageName(context.Background(), ws)
+			gotImage, err := GetDesiredInferenceImageName(context.Background(), ws)
 			if tc.wantError {
 				require.ErrorContains(t, err, "CPU preset inference supports only vllm")
-				assert.Empty(t, image)
+				assert.Empty(t, gotImage)
 				ws.Status.TargetNodeCount = 1
 				_, err = GeneratePresetInference(context.Background(), ws, testutil.MockWorkspaceWithPresetHash, pkgmodel.KaitoModelRegister.MustGet("test-model"), nil, nil)
 				require.ErrorContains(t, err, "CPU preset inference supports only vllm")
 				return
 			}
 			require.NoError(t, err)
-			want := GetBaseImageName(catalog.MustGet("base"))
+			want := GetBaseImageName(image.BaseImage("base"))
 			if tc.wantCPU {
 				want = getCPUVLLMImageName()
 			}
-			assert.Equal(t, want, image)
+			assert.Equal(t, want, gotImage)
 		})
 	}
 }
@@ -2649,10 +2655,14 @@ func TestConfigureLMCacheSidecarCPUAndGPU(t *testing.T) {
 				LivenessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(5000)}}},
 			}}}
 			before := spec.DeepCopy()
+			driver := iaccel.ForType(accelerator.TypeNVIDIA)
+			if tc.cpu {
+				driver = iaccel.ForType(accelerator.TypeCPU)
+			}
 			modifier := ConfigureLMCacheSidecar(&lmCacheResolvedConfig{
 				runtimeName: pkgmodel.RuntimeNameVLLM,
 				runParams:   map[string]string{"tensor-parallel-size": "1", "kaito-kv-cache-cpu-memory-utilization": "0.5"},
-				targetCPU:   tc.cpu,
+				driver:      driver,
 			})
 			// CPU must return before querying a user ConfigMap or modifying the pod.
 			err := modifier(&builder.WorkspaceGeneratorContext{Ctx: t.Context(), Workspace: workspace}, spec)
@@ -2679,9 +2689,9 @@ func TestCPUPlacementPreservesNodeAffinity(t *testing.T) {
 			spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms = append(spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms, corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{"cpu"}}}})
 		}
 		original := spec.DeepCopy()
-		applyCPUDedicatedPlacement(ws, spec, false)
+		applyExclusivePlacement(ws, spec, iaccel.ForType(accelerator.TypeNVIDIA))
 		require.Equal(t, original, spec, "GPU affinity must stay unchanged")
-		applyCPUDedicatedPlacement(ws, spec, true)
+		applyExclusivePlacement(ws, spec, iaccel.ForType(accelerator.TypeCPU))
 		require.Equal(t, original.Affinity.NodeAffinity, spec.Affinity.NodeAffinity, "CPU placement must not impose an architecture")
 		require.Len(t, spec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution, 1)
 	}
@@ -2694,6 +2704,8 @@ func TestGeneratePresetInference_CapturedTarget(t *testing.T) {
 	testutil.RegisterTestModel()
 	t.Setenv("CLOUD_PROVIDER", consts.AzureCloudName)
 	t.Setenv("PRESET_REGISTRY_NAME", "test-registry")
+	t.Setenv(image.BaseImageTagEnv, "0.0.1")
+	t.Setenv(image.BaseCPUImageTagEnv, "0.0.1")
 	oldNAP := featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning]
 	t.Cleanup(func() {
 		featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] = oldNAP
@@ -2742,11 +2754,26 @@ func TestGeneratePresetInference_CapturedTarget(t *testing.T) {
 			spec := &corev1.PodSpec{}
 			require.NoError(t, GenerateInferencePodSpec(config, 1, "", "", "", &lmCacheResolvedConfig{})(gctx, spec))
 			require.Equal(t, readsAtCapture, reads, "pod generation must reuse the captured target")
-			require.Equal(t, getPresetInferenceImageName(pkgmodel.RuntimeNameVLLM, cpu), spec.Containers[0].Image)
+			wantImage := GetBaseImageName(image.BaseImage("base"))
+			wantTolerations := []corev1.Toleration{
+				{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpExists, Key: "nvidia.com/gpu"},
+				{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpEqual, Key: "sku", Value: "gpu"},
+			}
+			if cpu {
+				wantImage = GetBaseImageName(image.BaseImage("base-cpu"))
+				wantTolerations = []corev1.Toleration{
+					{Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpEqual, Key: "sku", Value: "cpu"},
+				}
+			}
+			wantTolerations = append(wantTolerations, corev1.Toleration{
+				Effect: corev1.TaintEffectNoSchedule, Operator: corev1.TolerationOpEqual,
+				Key: "kubernetes.azure.com/scalesetpriority", Value: "spot",
+			})
+			require.Equal(t, wantImage, spec.Containers[0].Image)
 			_, hasGPU := spec.Containers[0].Resources.Limits[corev1.ResourceName("nvidia.com/gpu")]
 			require.Equal(t, !cpu, hasGPU)
 			require.NotNil(t, spec.Containers[0].ReadinessProbe.HTTPGet)
-			require.Equal(t, defaultTolerationsForTarget(cpu), spec.Tolerations)
+			require.Equal(t, wantTolerations, spec.Tolerations)
 			_, err = getGPUConfig(gctx)
 			if cpu {
 				require.NoError(t, err)
@@ -2759,9 +2786,9 @@ func TestGeneratePresetInference_CapturedTarget(t *testing.T) {
 			result, err := GeneratePresetInference(context.Background(), ws, "0", gctx.Model, c, nil)
 			require.NoError(t, err)
 			require.Equal(t, readsAtCapture, reads-readsBeforeGeneration, "image and tag selection must not add node lookups")
-			expectedBaseImage := catalog.MustGet("base")
+			expectedBaseImage := image.BaseImage("base")
 			if cpu {
-				expectedBaseImage = catalog.MustGet("base-cpu")
+				expectedBaseImage = image.BaseImage("base-cpu")
 			}
 			require.Equal(t, expectedBaseImage, result.BaseImage)
 			tag, err := GetBaseImageTag(result.BaseImage)
@@ -2782,7 +2809,7 @@ func TestCPUNodeExclusivityAcrossParentsAndNamespaces(t *testing.T) {
 		for _, namespace := range []string{"first", "second"} {
 			ws := &v1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Labels: map[string]string{v1beta1.WorkspaceCreatedByInferenceSetLabel: parent}}}
 			pod := &corev1.PodTemplateSpec{}
-			applyCPUDedicatedPlacement(ws, &pod.Spec, true)
+			applyExclusivePlacement(ws, &pod.Spec, iaccel.ForType(accelerator.TypeCPU))
 			require.Len(t, pod.Spec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution, 1)
 			term := pod.Spec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0]
 			require.Equal(t, corev1.LabelHostname, term.TopologyKey)
@@ -2792,8 +2819,8 @@ func TestCPUNodeExclusivityAcrossParentsAndNamespaces(t *testing.T) {
 			require.True(t, nsSelector.Matches(labels.Set{"kubernetes.io/metadata.name": "other-namespace"}))
 			selector, err := metav1.LabelSelectorAsSelector(term.LabelSelector)
 			require.NoError(t, err)
-			require.True(t, selector.Matches(labels.Set{cpuInferenceWorkloadLabel: "true", v1beta1.WorkspaceCreatedByInferenceSetLabel: "different-parent"}))
-			require.False(t, selector.Matches(labels.Set{cpuInferenceWorkloadLabel: "false"}))
+			require.True(t, selector.Matches(labels.Set{acceleratorcpu.LabelExclusiveWorkload: "true", v1beta1.WorkspaceCreatedByInferenceSetLabel: "different-parent"}))
+			require.False(t, selector.Matches(labels.Set{acceleratorcpu.LabelExclusiveWorkload: "false"}))
 		}
 	}
 }
@@ -2959,6 +2986,32 @@ func TestDeepSeekV41FlashDSparkRuntimeConfigOverrides(t *testing.T) {
 			require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(cm), &after))
 			assert.Equal(t, cm.Data, after.Data, "the user's settings must not be rewritten")
 		})
+	}
+}
+
+// TestGLM53RuntimeOverrides checks that the catalog's GLM-5.3 preset picks up
+// its H100 memory utilization and graph mode for FlashMLA's sparse decode
+// scratch, and that explicit inference config values still win.
+func TestGLM53RuntimeOverrides(t *testing.T) {
+	m, err := catalog.GetModelByNameWithToken(context.Background(), "zai-org/GLM-5.3", "")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		gpuModel  string
+		override  string
+		want      string
+		wantGraph string
+	}{
+		{gpuModel: "NVIDIA-H100-80GB-HBM3", want: "0.90", wantGraph: "FULL_DECODE_ONLY"},
+		{gpuModel: "NVIDIA H100", override: "0.8", want: "0.8", wantGraph: "FULL_DECODE_ONLY"},
+		{gpuModel: "NVIDIA A100", want: "0.92"},
+	} {
+		params := m.GetInferenceParameters()
+		if tc.override != "" {
+			params.VLLM.ModelRunParams["gpu-memory-utilization"] = tc.override
+		}
+		applyGeneratorRuntimeOverrides(params, &sku.GPUConfig{GPUCount: 8, GPUMem: resource.MustParse("640Gi"), GPUModel: tc.gpuModel})
+		assert.Equal(t, tc.want, params.VLLM.ModelRunParams["gpu-memory-utilization"], tc.gpuModel)
+		assert.Equal(t, tc.wantGraph, params.VLLM.ModelRunParams["compilation-config.cudagraph_mode"], tc.gpuModel)
 	}
 }
 

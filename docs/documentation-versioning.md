@@ -68,7 +68,8 @@ If you need to create versioned documentation manually:
 
 ```bash
 cd website
-npm run docusaurus docs:version 0.6.x
+# Copy the Docusaurus tooling from kaito-project/kaito.sh first; see website/README.md.
+yarn docusaurus docs:version 0.6.x
 ```
 
 This will create the same files that the automated workflow creates.
@@ -110,6 +111,6 @@ The workflow is configured in `.github/workflows/docs-versioning.yaml` and uses:
 This workflow integrates with the existing release process:
 1. Release workflow (`capz-release.yaml`) creates and pushes tags
 2. Documentation versioning workflow (`docs-versioning.yaml`) detects new minor version tags
-3. Documentation deployment workflow (`deploy-docs.yaml`) deploys the updated site
+3. The `deploy` workflow in [kaito-project/kaito.sh](https://github.com/kaito-project/kaito.sh) rebuilds and publishes the site from `main`
 
 The workflows work together to ensure documentation stays in sync with releases.

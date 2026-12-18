@@ -4,16 +4,24 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
+# Publishes kaito-base and kaito-base-cpu under the KAITO release version.
+# The Release workflow calls it; see docs/preset-image-building-process.md.
+# Run it by hand from the release tag to retry.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - pkg/catalog/base_images.yaml
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release tag to build from, vX.Y.Z. The images are published as X.Y.Z"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      release_version:
+        description: "Release tag to build from, vX.Y.Z. The images are published as X.Y.Z"
+        required: true
+        type: string
 
 env:
-    GO_VERSION: "1.26.11"
     BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
 
 permissions:
@@ -22,48 +30,7 @@ permissions:
   packages: write
 
 jobs:
-  determine-base-images:
-    runs-on: ubuntu-latest
-    environment: preset-env
-    outputs:
-      matrix: ${{ steps.affected_base_images.outputs.matrix }}
-      is_matrix_empty: ${{ steps.check_matrix_empty.outputs.is_empty }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        with:
-          submodules: true
-          fetch-depth: 0
-
-      - name: Download crane
-        run: |
-          if ! command -v crane &> /dev/null; then
-            wget -q https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_x86_64.tar.gz -O /tmp/crane.tar.gz
-            tar -xzf /tmp/crane.tar.gz -C /tmp crane
-            chmod +x /tmp/crane
-            sudo mv /tmp/crane /usr/local/bin/crane
-          fi
-
-      - name: Determine Missing Base Images
-        id: affected_base_images
-        run: python3 .github/determine_missing_base_images.py
-
-      - name: Print Missing Base Images
-        run: |
-          echo "Output from affected_base_images: ${{ steps.affected_base_images.outputs.matrix }}"
-
-      - name: Check if Matrix is Empty
-        id: check_matrix_empty
-        run: |
-          if [ "${{ steps.affected_base_images.outputs.matrix }}" == "[]" ] || [ -z "${{ steps.affected_base_images.outputs.matrix }}" ]; then
-            echo "is_empty=true" >> $GITHUB_OUTPUT
-          else
-            echo "is_empty=false" >> $GITHUB_OUTPUT
-          fi
-
   build-base-images:
-    needs: determine-base-images
-    if: needs.determine-base-images.outputs.is_matrix_empty == 'false'
     runs-on:
       - self-hosted
       - 1ES.Pool=1es-aks-kaito-agent-pool-ubuntu
@@ -72,7 +39,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ${{fromJson(needs.determine-base-images.outputs.matrix)}}
+        image:
+          - name: base
+          - name: base-cpu
       max-parallel: 10
     steps:
       - name: Checkout
@@ -81,24 +50,58 @@ jobs:
           submodules: true
           fetch-depth: 0
 
-      - name: Ensure Python is Installed
+      - name: Check the release version and the source
+        id: version
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y python3
-          sudo apt install python3-pip -y
+          if [[ ! "${RELEASE_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::'${RELEASE_VERSION}' is not a release tag of the form vX.Y.Z"
+            exit 1
+          fi
+          # The images of a release are built from its tag and from nothing else.
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse "refs/tags/${RELEASE_VERSION}^{commit}")" ]]; then
+            echo "::error::this run is not on the tag ${RELEASE_VERSION}. Start it from that tag."
+            exit 1
+          fi
+          echo "image_tag=${RELEASE_VERSION#v}" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate to ACR
         run: |
           az login --identity
           az acr login -n ${{ secrets.PROD_1ES_ACR_USERNAME }}
 
+      # A published tag is never replaced: released charts reference it. The
+      # check reads the registry that the build pushes to, so a rerun keeps an
+      # image that MCR does not serve yet.
+      - name: Check whether the tag is published
+        id: published
+        env:
+          IMAGE: ${{ secrets.PROD_1ES_ACR_USERNAME }}.azurecr.io/unlisted/aks/kaito/kaito-${{ matrix.image.name }}:${{ steps.version.outputs.image_tag }}
+        run: |
+          if err="$(docker buildx imagetools inspect "${IMAGE}" 2>&1 >/dev/null)"; then
+            echo "::notice::kaito-${{ matrix.image.name }}:${{ steps.version.outputs.image_tag }} is already published, not building it again"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif ! grep -qiE 'not found|MANIFEST_UNKNOWN|NAME_UNKNOWN' <<<"${err}"; then
+            echo "::error::could not look up the image: ${err}"
+            exit 1
+          fi
+
+      - name: Ensure Python is Installed
+        if: steps.published.outputs.exists != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3
+          sudo apt install python3-pip -y
+
       - name: Call Reusable Workflow - Build Image
+        if: steps.published.outputs.exists != 'true'
         uses: ./.github/actions/build-image-action
         with:
           weights_dir: ${{ env.WEIGHTS_DIR }}
           branch_name: ${{ env.BRANCH_NAME }}
           image_name: unlisted/aks/kaito/kaito-${{ matrix.image.name }}
-          image_tag: ${{ matrix.image.tag }}
+          image_tag: ${{ steps.version.outputs.image_tag }}
           acr_name: ${{ secrets.PROD_1ES_ACR_USERNAME }}
           acr_username: ${{ secrets.PROD_1ES_ACR_USERNAME }}
           acr_password: ${{ secrets.PROD_1ES_ACR_PASSWORD }}

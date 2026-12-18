@@ -20,18 +20,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/kaito-project/kaito/pkg/catalog"
+	"github.com/kaito-project/kaito/internal/image"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 )
 
 func TestGetBaseImageNameAndTagCatalog(t *testing.T) {
 	t.Setenv("PRESET_REGISTRY_NAME", "registry.example")
+	t.Setenv(image.BaseImageTagEnv, "0.0.1")
+	t.Setenv(image.BaseCPUImageTagEnv, "0.0.1")
 	for _, name := range []string{"base", "base-cpu"} {
 		t.Run(name, func(t *testing.T) {
-			baseImage := catalog.MustGet(name)
+			baseImage := image.BaseImage(name)
 			got, err := GetBaseImageTag(baseImage)
 			require.NoError(t, err)
-			assert.Equal(t, baseImage.Tag, got)
+			assert.Equal(t, "0.0.1", got)
 			assert.Equal(t, "registry.example/kaito-"+name+":"+got, GetBaseImageName(baseImage))
 		})
 	}

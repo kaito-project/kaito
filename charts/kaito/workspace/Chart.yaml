@@ -28,7 +28,7 @@ annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/links: |
     - name: Documentation
-      url: https://kaito-project.github.io/kaito/docs/
+      url: https://kaito-project.github.io/kaito.sh/
     - name: Examples
       url: https://github.com/kaito-project/kaito/tree/main/examples
   artifacthub.io/prerelease: "false"
@@ -42,10 +42,10 @@ dependencies:
   repository: https://nvidia.github.io/k8s-device-plugin
   condition: featureGates.disableNodeAutoProvisioning # Only install GFD when NAP is disabled.
 - name: local-csi-driver
-  version: "0.4.1"
+  version: "0.4.4"
   repository: oci://localcsidriver.azurecr.io/acstor/charts
   condition: localCSIDriver.useLocalCSIDriver
 - name: productionstack
-  version: "0.5.2"
+  version: "0.5.4"
   repository: oci://mcr.microsoft.com/aks/kaito/helm
   condition: productionstack.enabled

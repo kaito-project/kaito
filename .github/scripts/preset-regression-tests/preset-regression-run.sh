@@ -55,8 +55,8 @@ set -euo pipefail
 GPU="${GPU:?GPU must be set (a10 | a100 | h100)}"
 MODEL_CATALOG_FILE="${MODEL_CATALOG_FILE:-pkg/catalog/model_catalog.yaml}"
 REGRESSION_CONFIG_FILE="${REGRESSION_CONFIG_FILE:-.github/preset-regression-config.json}"
-GSM8K_CONFIG_FILE="${GSM8K_CONFIG_FILE:-benchmarks/gsm8k/config.yaml}"
-GSM8K_BASELINES_FILE="${GSM8K_BASELINES_FILE:-benchmarks/gsm8k/baselines.yaml}"
+GSM8K_CONFIG_FILE="${GSM8K_CONFIG_FILE:-test/benchmarks/gsm8k/config.yaml}"
+GSM8K_BASELINES_FILE="${GSM8K_BASELINES_FILE:-test/benchmarks/gsm8k/baselines.yaml}"
 REGRESSION_PROFILE="${REGRESSION_PROFILE:-standard}"
 RESULTS_FILE="${RESULTS_FILE:-results-${GPU}.json}"
 ARTIFACT_DIR="${ARTIFACT_DIR:-artifacts/${GPU}}"
@@ -103,9 +103,31 @@ log "GPU pool '${GPU}': ${TARGET_COUNT} target(s) to process."
 results_file="${WORKDIR}/results.ndjson"
 : >"$results_file"
 
+REGRESSION_UTILS=".github/scripts/preset-regression-tests/preset_regression_test_utils.py"
+
+# Appends to the GitHub job summary; a no-op outside Actions and never fatal.
+write_summary() {
+  [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
+  "$BENCHMARK_PYTHON" "$REGRESSION_UTILS" "$@" >>"$GITHUB_STEP_SUMMARY" ||
+    log "  could not write the job summary"
+}
+
+# collect_timings <workspace>: prints the phase timings of the current attempt as JSON.
+collect_timings() {
+  local ws_file="${WORKDIR}/timings-ws.json" pods_file="${WORKDIR}/timings-pods.json"
+  if kubectl get workspace "$1" -n "$NAMESPACE" -o json >"$ws_file" 2>/dev/null &&
+    kubectl get pods -n "$NAMESPACE" -l "kaito.sh/workspace=$1" -o json >"$pods_file" 2>/dev/null &&
+    "$BENCHMARK_PYTHON" "$REGRESSION_UTILS" timings \
+      --workspace "$ws_file" --pods "$pods_file" 2>/dev/null; then
+    return 0
+  fi
+  printf '{}'
+}
+
 record() {
-  # record <target-json> <status> <reason> <duration> <actual-nodes> <peak-tpm> <artifacts> [correctness-json]
-  local correctness="${8:-null}"
+  # record <target-json> <status> <reason> <duration> <actual-nodes> <peak-tpm> <artifacts> [correctness-json] [timings-json] [retries]
+  local correctness="${8:-null}" timings="${9:-}"
+  [[ -n "$timings" ]] || timings='{}'
   jq -c -n \
     --argjson target "$1" \
     --arg status "$2" \
@@ -115,15 +137,20 @@ record() {
     --arg peakTPM "$6" \
     --arg artifacts "$7" \
     --argjson correctness "$correctness" \
+    --argjson timings "$timings" \
+    --argjson retries "${10:-0}" \
     '$target + {
        status: $status,
        reason: $reason,
+       retries: $retries,
        durationSeconds: $durationSeconds,
+       timings: $timings,
        actualNodes: $actualNodes,
        peakTPM: $peakTPM,
       correctness: $correctness,
        artifacts: $artifacts
      }' >>"$results_file"
+  tail -n 1 "$results_file" | write_summary summary-row
 }
 
 slugify() {
@@ -816,18 +843,21 @@ EOF
   fi
 
   record "$target" "$status" "$reason" "$(($(date +%s) - overall_start_epoch))" \
-    "$actual_nodes" "$peak_tpm" "$artifact_dir" "$correctness_result"
+    "$actual_nodes" "$peak_tpm" "$artifact_dir" "$correctness_result" \
+    "$(collect_timings "$ws")" "$transient_failure_retry"
   teardown "$ws"
   return 0
 }
 
 prepare_benchmark_environment
+write_summary summary-header --gpu "$GPU"
 
 for i in $(seq 0 "$((TARGET_COUNT - 1))"); do
   run_target "$(jq -c ".[${i}]" "$targets_file")"
 done
 
 jq -s '.' "$results_file" >"$RESULTS_FILE"
+write_summary summary-footer --results "$RESULTS_FILE"
 log "Wrote $(jq 'length' "$RESULTS_FILE") result(s) to ${RESULTS_FILE}"
 jq -r '.[] | "  \(.status | ascii_upcase)\t\(.model)\testimatedNodes=\(if .actualNodes == "" then "n/a" else .actualNodes end)\t\(.gpusPerNode)x\(.gpu)/node"' "$RESULTS_FILE"
 

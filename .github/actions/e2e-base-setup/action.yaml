@@ -31,10 +31,6 @@ inputs:
     description: "Kubernetes version"
     required: false
     default: "1.35"
-  build_kaito_base_image:
-    description: "Whether to build kaito base image"
-    required: false
-    default: "false"
   skip_helm_install:
     description: "Skip Helm installation of KAITO charts"
     required: false
@@ -63,10 +59,10 @@ runs:
       shell: bash
       run: sudo rm -rf ~/go/pkg/mod
 
-    - name: Set up Go ${{ env.GO_VERSION  }}
+    - name: Set up Go
       uses: actions/setup-go@v5.2.0
       with:
-        go-version: ${{ env.GO_VERSION  }}
+        go-version-file: go.mod
 
     - name: Install Azure CLI latest
       shell: bash
@@ -195,27 +191,31 @@ runs:
         fi
         oras version
 
-    - name: build KAITO base images
+    # Picks the images that main published for this commit, or builds them into
+    # the registry of the run, and exports the registry and tags that the
+    # Makefile passes to the Workspace chart.
+    - name: Resolve KAITO base images by content hash
       shell: bash
-      if: ${{ inputs.build_kaito_base_image == 'true' }}
+      env:
+        CRANE_VERSION: "v0.20.2"
+        GHCR_USER: ${{ github.actor }}
+        GHCR_TOKEN: ${{ github.token }}
       run: |
-        docker buildx build \
-          --builder img-builder \
-          --build-arg VERSION=$VERSION \
-          --build-arg MODEL_TYPE=text-generation \
-          --output type=image,name=$REGISTRY/kaito-base:$VERSION,push=true,compression=zstd \
-          -f ./docker/presets/models/tfs/Dockerfile .
-
-        docker buildx build \
-          --builder img-builder \
-          --platform linux/amd64 \
-          --build-arg VERSION=$VERSION \
-          --output type=image,name=$REGISTRY/kaito-base-cpu:$VERSION,push=true,compression=zstd \
-          -f ./docker/presets/models/cpu/Dockerfile .
+        if ! command -v crane &> /dev/null; then
+          wget -q "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" -O /tmp/crane.tar.gz
+          tar -xzf /tmp/crane.tar.gz -C /tmp crane
+          sudo mv /tmp/crane /usr/local/bin/crane
+        fi
+        make docker-buildx
+        # A self-hosted runner can hold a GHCR login whose token has expired,
+        # which makes GHCR deny every request. Replace it.
+        echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+        export GHCR_REPO="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+        .github/base_images.sh e2e
 
     - name: Verify vLLM arch list is up-to-date
       shell: bash
-      if: ${{ inputs.build_kaito_base_image == 'true' }}
+      if: ${{ env.BASE_IMAGE_BUILT == 'true' }}
       run: |
         echo "Extracting supported vLLM architectures from newly built base image..."
         EXPECTED=$(docker run --rm \
@@ -242,21 +242,6 @@ runs:
         fi
 
         echo "vllm_model_arch_list.txt is up to date."
-
-    - name: Configure base image metadata
-      shell: bash
-      run: |
-        python3 .github/determine_missing_base_images.py | jq -c '.[]' | while read -r image; do
-          export IMAGE_NAME=$(echo "$image" | jq -r '.name')
-
-          # Override base image properties for testing purposes.
-          # The updated base_images.yaml will be read by the Workspace controller via
-          # go:embed in pkg/catalog/metadata.go.
-          yq '(.images[] | select(.name == strenv(IMAGE_NAME)) | .registry) = "${{ env.REGISTRY }}"' -i pkg/catalog/base_images.yaml
-          yq '(.images[] | select(.name == strenv(IMAGE_NAME)) | .tag) = "${{ env.VERSION }}"' -i pkg/catalog/base_images.yaml
-        done
-
-        cat pkg/catalog/base_images.yaml
 
     - name: build KAITO image
       if: ${{ inputs.isRelease == 'false' }}
@@ -405,10 +390,17 @@ runs:
       shell: bash
       run: |
         echo "Installing Istio for E2E testing..."
-        helm repo add istio https://istio-release.storage.googleapis.com/charts --force-update
-        helm repo update
-        helm upgrade --install istio-base istio/base --namespace istio-system --create-namespace --version 1.28.3 --wait
-        helm upgrade --install istiod istio/istiod --namespace istio-system --version 1.28.3 \
+        # The charts come from the GitHub release archive because the Istio Helm repository returns 403.
+        ISTIO_VERSION=1.28.3
+        ISTIO_SHA256=48d8bbe5879b121d47a553d5fbe55c19d53cfaecaa0634c86366da72ced38ac2
+        ISTIO_DIR="$(mktemp -d)"
+        curl -fsSL --retry 3 -o "${ISTIO_DIR}/istio.tar.gz" \
+          "https://github.com/istio/istio/releases/download/${ISTIO_VERSION}/istio-${ISTIO_VERSION}-linux-amd64.tar.gz"
+        echo "${ISTIO_SHA256}  ${ISTIO_DIR}/istio.tar.gz" | sha256sum --check
+        tar -xzf "${ISTIO_DIR}/istio.tar.gz" -C "${ISTIO_DIR}" "istio-${ISTIO_VERSION}/manifests/charts"
+        ISTIO_CHARTS="${ISTIO_DIR}/istio-${ISTIO_VERSION}/manifests/charts"
+        helm upgrade --install istio-base "${ISTIO_CHARTS}/base" --namespace istio-system --create-namespace --wait
+        helm upgrade --install istiod "${ISTIO_CHARTS}/istio-control/istio-discovery" --namespace istio-system \
           --set pilot.env.ENABLE_GATEWAY_API_INFERENCE_EXTENSION="true" --wait
         echo "Installing Gateway API CRDs..."
         kubectl apply -k "github.com/kubernetes-sigs/gateway-api/config/crd?ref=v1.4.1"

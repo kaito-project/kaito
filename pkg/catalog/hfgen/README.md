@@ -68,20 +68,19 @@ make generate-vllm-arch-list
 
 This invokes `hack/generate_vllm_arch_list.sh`, which:
 
-1. Reads the `base` image tag from `pkg/catalog/base_images.yaml`
-2. Runs `list_supported_llm_archs.py` inside the corresponding `kaito-base` Docker image:
+1. Picks the `kaito-base` image: `BASE_IMAGE` when set, otherwise the image that `main` publishes for the current build inputs
+2. Runs `list_supported_llm_archs.py` inside that image:
    ```sh
    docker run --rm --entrypoint python3 \
-     mcr.microsoft.com/aks/kaito/kaito-base:<tag> \
+     ghcr.io/kaito-project/kaito/kaito-base:<full-hash> \
      /workspace/vllm/list_supported_llm_archs.py
    ```
 3. Writes the output directly to `pkg/catalog/vllm_model_arch_list.txt`
 
-**Prerequisites:** `yq` and `docker` must be available in `PATH`.
+**Prerequisites:** `docker` must be available in `PATH`.
 
-> The base image tag is kept in sync with the `base` entry in
-> `base_images.yaml`, so bumping that tag and re-running the target is
-> all that is needed when upgrading vLLM.
+> When upgrading vLLM, set `BASE_IMAGE` to an image built from the change;
+> the default image does not exist until the change merges.
 
 ## Prerequisites
 

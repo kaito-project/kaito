@@ -22,19 +22,17 @@ import (
 
 	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
+	iaccel "github.com/kaito-project/kaito/internal/accelerator"
 	"github.com/kaito-project/kaito/internal/image"
-	"github.com/kaito-project/kaito/internal/k8s/nodes"
 	"github.com/kaito-project/kaito/internal/k8s/resources"
 	"github.com/kaito-project/kaito/internal/manifests"
 	"github.com/kaito-project/kaito/internal/manifests/builder"
-	"github.com/kaito-project/kaito/pkg/catalog"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 	"github.com/kaito-project/kaito/pkg/sku"
 )
@@ -57,20 +55,8 @@ var (
 	// TODO: readinessProbe = &corev1.Probe{}
 )
 
-func defaultTolerations() []corev1.Toleration {
-	tolerations := []corev1.Toleration{
-		{
-			Effect:   corev1.TaintEffectNoSchedule,
-			Operator: corev1.TolerationOpExists,
-			Key:      nodes.CapacityNvidiaGPU,
-		},
-		{
-			Effect:   corev1.TaintEffectNoSchedule,
-			Value:    kaitov1beta1.SKUGPU,
-			Key:      kaitov1beta1.LabelSKU,
-			Operator: corev1.TolerationOpEqual,
-		},
-	}
+func defaultTolerations(driver iaccel.Driver) []corev1.Toleration {
+	tolerations := driver.Tolerations()
 
 	if sku.IsAzureCloudProvider() {
 		tolerations = append(tolerations, corev1.Toleration{
@@ -85,7 +71,7 @@ func defaultTolerations() []corev1.Toleration {
 }
 
 func GetTuningImageInfo() string {
-	presetObj := catalog.MustGet("base")
+	presetObj := image.BaseImage("base")
 	return image.PresetImageName(presetObj.Registry, presetObj.Name, presetObj.Tag)
 }
 
@@ -95,11 +81,11 @@ func PrepareOutputDir(outputDir string) (string, error) {
 		return DefaultOutputVolumePath, nil
 	}
 	cleanPath := outputDir
-	if !strings.HasPrefix(cleanPath, DefaultBaseDir) {
+	if outputDir != DefaultBaseDir && !strings.HasPrefix(outputDir, DefaultBaseDir+"/") {
 		cleanPath = path.Join(DefaultBaseDir, outputDir)
 	}
 	cleanPath = path.Clean(cleanPath)
-	if cleanPath == DefaultBaseDir || !strings.HasPrefix(cleanPath, DefaultBaseDir) {
+	if cleanPath == DefaultBaseDir || !strings.HasPrefix(cleanPath, DefaultBaseDir+"/") {
 		klog.InfoS("Invalid output_dir specified, must be a directory, using default", "outputDir", outputDir, "defaultOutputDir", DefaultOutputVolumePath)
 		return DefaultOutputVolumePath, fmt.Errorf("invalid output_dir specified: '%s', must be a directory", outputDir)
 	}
@@ -201,15 +187,8 @@ func GenerateBasicTuningPodSpec(skuNumGPUs int) func(*builder.WorkspaceGenerator
 		volumeMounts = append(volumeMounts, manifests.DefaultModelWeightsVolumeMount)
 		spec.InitContainers = append(spec.InitContainers, generateTuningModelPullerContainer(tuningParam))
 
-		// resource requirements
-		resourceRequirements := corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{
-				corev1.ResourceName(nodes.CapacityNvidiaGPU): *resource.NewQuantity(int64(skuNumGPUs), resource.DecimalSI),
-			},
-			Limits: corev1.ResourceList{
-				corev1.ResourceName(nodes.CapacityNvidiaGPU): *resource.NewQuantity(int64(skuNumGPUs), resource.DecimalSI),
-			},
-		}
+		driver := iaccel.ForWorkspace(ctx.Ctx, ctx.Workspace)
+		resourceRequirements := driver.ResourceRequirements(skuNumGPUs, "")
 
 		// default env
 		var envVars []corev1.EnvVar
@@ -233,7 +212,7 @@ func GenerateBasicTuningPodSpec(skuNumGPUs int) func(*builder.WorkspaceGenerator
 			SKUNumGPUs: skuNumGPUs,
 		})
 
-		spec.Tolerations = defaultTolerations()
+		spec.Tolerations = defaultTolerations(driver)
 		spec.Containers = []corev1.Container{
 			{
 				Name:         ctx.Workspace.Name,

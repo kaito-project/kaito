@@ -93,7 +93,8 @@ func (m *ModelMirror) validateManagedMirror(ctx context.Context) (errs *apis.Fie
 	}
 	if m.Spec.Storage.Size == "" {
 		errs = errs.Also(apis.ErrMissingField("spec.storage.size"))
-	} else if _, err := resource.ParseQuantity(m.Spec.Storage.Size); err != nil {
+	} else if q, err := resource.ParseQuantity(m.Spec.Storage.Size); err != nil || q.Sign() <= 0 {
+		// The controller builds a PVC from this size; the API server rejects a non-positive request.
 		errs = errs.Also(apis.ErrInvalidValue(m.Spec.Storage.Size, "spec.storage.size"))
 	}
 	// A Managed mirror downloads to a PVC and requires an existing StorageClass.

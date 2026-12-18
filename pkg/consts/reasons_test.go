@@ -28,6 +28,7 @@ func TestIsTerminatedReason(t *testing.T) {
 		ReasonImagePullError,
 		ReasonContainerStartError,
 		ReasonContainerCrashLoopBackOff,
+		"LoRAAdapterInvalid",
 		ReasonSASTokenFetchFailed,
 		ReasonModelBundleMismatch,
 		ReasonModelStreamingStorageClassNotFound,

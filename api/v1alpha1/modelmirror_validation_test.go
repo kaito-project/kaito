@@ -279,3 +279,51 @@ func TestModelMirrorValidate_Managed_BadSize_ReportsInvalid(t *testing.T) {
 		t.Errorf("expected 'invalid value' for a non-empty bad size, got: %v", err)
 	}
 }
+
+// TestModelMirrorValidate_Managed_NonPositiveSize_ReportsInvalid: a size that parses but is
+// zero or negative is rejected, since the API server refuses a PVC request <= 0.
+func TestModelMirrorValidate_Managed_NonPositiveSize_ReportsInvalid(t *testing.T) {
+	client := fake.NewClientBuilder().
+		WithScheme(newStorageScheme()).
+		WithRuntimeObjects(storageClass("blob-fuse")).
+		Build()
+
+	tests := []struct {
+		name    string
+		size    string
+		wantErr bool
+	}{
+		{name: "zero", size: "0", wantErr: true},
+		{name: "zero with unit", size: "0Gi", wantErr: true},
+		{name: "negative", size: "-10Gi", wantErr: true},
+		{name: "positive", size: "100Gi", wantErr: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &ModelMirror{
+				Spec: ModelMirrorSpec{
+					Mode:    ModelMirrorModeManaged,
+					Source:  &ModelMirrorSource{Registry: RegistryHuggingFace, ModelID: "org/model"},
+					Storage: &ModelMirrorStorage{Size: tt.size, StorageClassName: ptr.To("blob-fuse")},
+				},
+			}
+
+			err := m.Validate(testCtx(withClient(client)))
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("expected no error for size %q, got: %v", tt.size, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error for size %q, got nil", tt.size)
+			}
+			for _, want := range []string{"invalid value", "spec.storage.size"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("expected %q in error for size %q, got: %v", want, tt.size, err)
+				}
+			}
+		})
+	}
+}

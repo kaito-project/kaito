@@ -34,6 +34,10 @@ def main(IMG='controller:latest', DISABLE_SECURITY_CONTEXT=True):
         cluster_name = k8s_context() if not settings.get('cluster_name') else settings['cluster_name']
         node_provisioner = 'byo' if feature_gates.get('disableNodeAutoProvisioning', False) else 'azure-gpu-provisioner'
         preset_registry = settings.get('preset_registry_name', 'mcr.microsoft.com/aks/kaito').removesuffix('/')
+        # Default to the base images that main publishes for the current build inputs.
+        base_image_registry = settings.get('base_image_registry', 'ghcr.io/kaito-project/kaito').removesuffix('/')
+        base_image_tag = settings.get('base_image_tag', '') or str(local('hack/base-image-hash.sh base', quiet=True)).strip()
+        base_cpu_image_tag = settings.get('base_cpu_image_tag', '') or str(local('hack/base-image-hash.sh base-cpu', quiet=True)).strip()
 
         gfd_settings = settings.get('gpu_feature_discovery', {})
         gfd_flags = ''
@@ -42,7 +46,7 @@ def main(IMG='controller:latest', DISABLE_SECURITY_CONTEXT=True):
         if 'enabled' in gfd_settings.get('gfd', {}):
             gfd_flags += ' --set gpu-feature-discovery.gfd.enabled={}'.format(str(gfd_settings['gfd']['enabled']).lower())
 
-        helm_template = 'helm template kaito-workspace ./charts/kaito/workspace --namespace kaito-workspace --set clusterName={} --set image.repository=controller --set image.tag=latest --set enableBaseImageAutoUpgrade={} --set featureGates.gatewayAPIInferenceExtension={} --set featureGates.disableNodeAutoProvisioning={} --set featureGates.enableInferenceSetController={} --set featureGates.enableMIG={} --set nodeProvisioner={} --set presetRegistryName={}'.format(cluster_name, feature_gates.get('enableBaseImageAutoUpgrade', False), feature_gates['gatewayAPIInferenceExtension'], feature_gates['disableNodeAutoProvisioning'], feature_gates.get('enableInferenceSetController', False), feature_gates.get('enableMIG', False), node_provisioner, preset_registry) + gfd_flags
+        helm_template = 'helm template kaito-workspace ./charts/kaito/workspace --namespace kaito-workspace --set clusterName={} --set image.repository=controller --set image.tag=latest --set enableBaseImageAutoUpgrade={} --set featureGates.gatewayAPIInferenceExtension={} --set featureGates.disableNodeAutoProvisioning={} --set featureGates.enableInferenceSetController={} --set featureGates.enableMIG={} --set nodeProvisioner={} --set presetRegistryName={} --set baseImageRegistry={} --set baseImageTag={} --set baseCPUImageTag={}'.format(cluster_name, feature_gates.get('enableBaseImageAutoUpgrade', False), feature_gates['gatewayAPIInferenceExtension'], feature_gates['disableNodeAutoProvisioning'], feature_gates.get('enableInferenceSetController', False), feature_gates.get('enableMIG', False), node_provisioner, preset_registry, base_image_registry, base_image_tag, base_cpu_image_tag) + gfd_flags
         # Set the image name and tag to controller:latest for Tilt to
         # substitute later during docker_build_with_restart
         data = local(helm_template, quiet=True)

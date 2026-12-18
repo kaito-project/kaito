@@ -1,68 +1,349 @@
 name: Release
 
-# Push a semver tag (e.g. v0.8.0 or v0.8.0-rc.1) on a release branch and
-# this workflow will:
-#   1. Build, scan and publish all GH container images (workspace,
-#      rag-controller, rag-service) in parallel. Each of those then
-#      cascades, via repository_dispatch, to the matching MCR build job
-#      and helm-chart publish job (existing chain, unchanged).
-#   2. Once all GH image jobs succeed, run goreleaser to create the
-#      GitHub Release with auto-generated changelog.
+# Push a semver tag (e.g. v0.8.0 or v0.8.0-rc.1) on a release branch. This
+# one run then publishes the whole release, with two approvals:
+#   1. preset-env: build the kaito-base images (MCR), and build, scan and
+#      publish the workspace, rag-controller and rag-service images (GHCR).
+#      A draft GitHub Release is created once the GHCR images are out.
+#   2. publish-mcr: build and publish the same three images to MCR, then
+#      publish the Helm charts to gh-pages.
+# Publish the draft release by hand when the run is green.
 #
-# Manual fallback: the individual publish-*-gh-image.yaml and
-# github-release.yaml workflows still expose workflow_dispatch so they
-# can be re-run individually if a step needs to be retried.
+# Retry: use "Re-run failed jobs", or start this workflow manually with the
+# tag selected under "Use workflow from" and pick the component to redo.
+# An image tag that MCR already has is never rebuilt.
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      components:
+        description: 'What to publish. Select the release tag under "Use workflow from".'
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - base-images
+          - workspace
+          - rag-controller
+          - rag-service
 
 permissions:
   id-token: write
   contents: write
   packages: write
 
+env:
+  GHCR: ghcr.io
+
 jobs:
-  resolve-version:
+  resolve:
     runs-on: ubuntu-latest
     outputs:
       release_version: ${{ steps.resolve.outputs.release_version }}
+      image_tag: ${{ steps.resolve.outputs.image_tag }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      base_images: ${{ steps.resolve.outputs.base_images }}
+      charts: ${{ steps.resolve.outputs.charts }}
+      full: ${{ steps.resolve.outputs.full }}
     steps:
       - id: resolve
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+          COMPONENTS: ${{ inputs.components || 'all' }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          echo "release_version=${TAG}" >> "$GITHUB_OUTPUT"
+          if [[ "${REF_TYPE}" != "tag" || ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::'${TAG}' is not a release tag of the form vX.Y.Z or vX.Y.Z-rc.W. Start this workflow from the tag."
+            exit 1
+          fi
 
-  publish-workspace:
-    needs: resolve-version
-    uses: ./.github/workflows/publish-workspace-gh-image.yaml
+          all='[
+            {"name":"workspace","image":"workspace","mcr_path":"public/aks/kaito","chart":"workspace"},
+            {"name":"rag-controller","image":"ragengine","mcr_path":"public/aks/kaito","chart":"ragengine"},
+            {"name":"rag-service","image":"kaito-rag-service","mcr_path":"unlisted/aks/kaito","chart":""}
+          ]'
+          matrix="$(jq -c --arg c "${COMPONENTS}" 'map(select($c == "all" or .name == $c))' <<<"${all}")"
+
+          {
+            echo "release_version=${TAG}"
+            echo "image_tag=${TAG#v}"
+            echo "matrix=${matrix}"
+            echo "charts=$(jq -c 'map(.chart) | map(select(. != ""))' <<<"${matrix}")"
+            echo "base_images=$([[ "${COMPONENTS}" == all || "${COMPONENTS}" == base-images ]] && echo true || echo false)"
+            echo "full=$([[ "${COMPONENTS}" == all ]] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+  publish-base-images:
+    needs: resolve
+    if: needs.resolve.outputs.base_images == 'true'
+    uses: ./.github/workflows/publish-runtime-mcr-image.yaml
     with:
-      release_version: ${{ needs.resolve-version.outputs.release_version }}
+      release_version: ${{ needs.resolve.outputs.release_version }}
     secrets: inherit
 
-  publish-rag-controller:
-    needs: resolve-version
-    uses: ./.github/workflows/publish-rag-controller-gh-image.yaml
-    with:
-      release_version: ${{ needs.resolve-version.outputs.release_version }}
-    secrets: inherit
+  publish-ghcr:
+    name: ghcr (${{ matrix.name }})
+    needs: resolve
+    if: needs.resolve.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    environment: preset-env
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    env:
+      IMG_TAG: ${{ needs.resolve.outputs.image_tag }}
+    steps:
+      - name: Install Helm
+        if: matrix.chart != ''
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.19.4'
 
-  publish-rag-service:
-    needs: resolve-version
-    uses: ./.github/workflows/publish-rag-service-gh-image.yaml
-    with:
-      release_version: ${{ needs.resolve-version.outputs.release_version }}
-    secrets: inherit
+      - name: Install ORAS
+        if: matrix.chart != ''
+        run: |
+          VER='1.3.0'
+          curl -LO "https://github.com/oras-project/oras/releases/download/v${VER}/oras_${VER}_linux_amd64.tar.gz"
+          sudo tar -zxf "./oras_${VER}_linux_amd64.tar.gz" -C '/usr/local/bin'
+          rm -f "./oras_${VER}_linux_amd64.tar.gz"
 
+      - id: get-registry
+        run: |
+          # registry must be in lowercase
+          echo "registry_repository=$(echo "${{ env.GHCR }}/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Login to ${{ steps.get-registry.outputs.registry_repository }}
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
+        with:
+          registry: ${{ env.GHCR }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build image
+        run: |
+          case "${COMPONENT}" in
+            workspace|rag-controller)
+              INDEX_REF="${REGISTRY}/${IMAGE}:${IMG_TAG}"
+
+              make "docker-build-${CHART}"
+              INDEX_DIG="$(oras manifest fetch --format 'go-template={{ .digest }}' "${INDEX_REF}")"
+
+              make "helm-package-${CHART}"
+              CHART_DIG="$(oras manifest fetch --format 'go-template={{ .digest }}' "${INDEX_REF}")"
+
+              oras manifest index update "${REGISTRY}/${IMAGE}@${INDEX_DIG}" --add "${CHART_DIG}" --tag "${IMG_TAG}"
+              ;;
+            rag-service)
+              OUTPUT_TYPE=type=registry make docker-build-ragservice
+              ;;
+          esac
+        env:
+          COMPONENT: ${{ matrix.name }}
+          IMAGE: ${{ matrix.image }}
+          CHART: ${{ matrix.chart }}
+          VERSION: ${{ needs.resolve.outputs.release_version }}
+          REGISTRY: ${{ steps.get-registry.outputs.registry_repository }}
+          IMG_NAME: workspace
+          RAGENGINE_IMAGE_NAME: ragengine
+          RAGENGINE_SERVICE_IMG_NAME: kaito-rag-service
+          RAGENGINE_SERVICE_IMG_TAG: ${{ needs.resolve.outputs.image_tag }}
+
+      - name: Scan ${{ steps.get-registry.outputs.registry_repository }}/${{ matrix.image }}:${{ env.IMG_TAG }}
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          image-ref: ${{ steps.get-registry.outputs.registry_repository }}/${{ matrix.image }}:${{ env.IMG_TAG }}
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+          timeout: '5m0s'
+        env:
+          # Fall back to another registry if a DB mirror is rate-limited or unavailable.
+          TRIVY_DB_REPOSITORY: "mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2"
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+
+  # Waits for every GHCR image so that the three jobs ask for the
+  # publish-mcr approval together.
+  publish-mcr:
+    name: mcr (${{ matrix.name }})
+    needs: [ resolve, publish-ghcr ]
+    runs-on:
+      labels:
+        - self-hosted
+        - 1ES.Pool=1es-aks-kaito-agent-pool-ubuntu
+        - JobId=buildPublishMcrImage-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_number }}-${{ github.run_attempt }}
+    environment: publish-mcr
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    env:
+      IMG_TAG: ${{ needs.resolve.outputs.image_tag }}
+    steps:
+      - name: Install Helm
+        if: matrix.chart != ''
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.19.4'
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          fetch-depth: 0
+          submodules: true
+
+      - name: Set up Go
+        uses: actions/setup-go@v5.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Authenticate to ACR
+        run: |
+          az login --identity
+          az acr login -n ${{ secrets.KAITO_MCR_REGISTRY }}
+
+      # A published tag is never replaced: released charts reference it.
+      - name: Check whether the tag is published
+        id: published
+        env:
+          IMAGE_REF: ${{ secrets.KAITO_MCR_REGISTRY }}/${{ matrix.mcr_path }}/${{ matrix.image }}:${{ env.IMG_TAG }}
+        run: |
+          if err="$(docker buildx imagetools inspect "${IMAGE_REF}" 2>&1 >/dev/null)"; then
+            echo "::notice::${{ matrix.image }}:${IMG_TAG} is already published, not building it again"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif ! grep -qiE 'not found|MANIFEST_UNKNOWN|NAME_UNKNOWN' <<<"${err}"; then
+            echo "::error::could not look up the image: ${err}"
+            exit 1
+          fi
+
+      - name: Build and publish the image to MCR
+        if: steps.published.outputs.exists != 'true'
+        run: |
+          case "${COMPONENT}" in
+            workspace|rag-controller) make "docker-build-${CHART}" ;;
+            rag-service) OUTPUT_TYPE=type=registry make docker-build-ragservice ;;
+          esac
+        env:
+          COMPONENT: ${{ matrix.name }}
+          CHART: ${{ matrix.chart }}
+          VERSION: ${{ needs.resolve.outputs.release_version }}
+          REGISTRY: ${{ secrets.KAITO_MCR_REGISTRY }}/${{ matrix.mcr_path }}
+          IMG_NAME: workspace
+          RAGENGINE_IMAGE_NAME: ragengine
+          RAGENGINE_SERVICE_IMG_NAME: kaito-rag-service
+          RAGENGINE_SERVICE_IMG_TAG: ${{ needs.resolve.outputs.image_tag }}
+
+      # TODO(pedrotorres): attach the chart to the image index, as the GHCR
+      # job does, and drop the /helm suffix once the sync problem is solved.
+      - name: Publish the chart to MCR
+        if: matrix.chart != ''
+        run: make "helm-package-${CHART}"
+        env:
+          CHART: ${{ matrix.chart }}
+          VERSION: ${{ needs.resolve.outputs.release_version }}
+          REGISTRY: ${{ secrets.KAITO_MCR_REGISTRY }}/${{ matrix.mcr_path }}/helm
+          IMG_NAME: workspace
+          RAGENGINE_IMAGE_NAME: ragengine
+
+  # One job: both charts are pushed to the gh-pages branch.
+  publish-charts:
+    needs: [ resolve, publish-mcr ]
+    if: needs.resolve.outputs.charts != '[]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+          disable-sudo: true
+          disable-telemetry: true
+
+      - name: Checkout
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Package helm charts
+        run: |
+          mkdir -p packaged-ws packaged-rag
+          mv charts/kaito/workspace packaged-ws
+          mv charts/kaito/ragengine packaged-rag
+
+      - name: Publish workspace helm chart
+        if: contains(fromJSON(needs.resolve.outputs.charts), 'workspace')
+        uses: stefanprodan/helm-gh-pages@0ad2bb377311d61ac04ad9eb6f252fb68e207260 # v1.7.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          charts_dir: packaged-ws
+          target_dir: charts/kaito
+          linting: off
+
+      - name: Publish ragengine helm chart
+        if: contains(fromJSON(needs.resolve.outputs.charts), 'ragengine')
+        uses: stefanprodan/helm-gh-pages@0ad2bb377311d61ac04ad9eb6f252fb68e207260 # v1.7.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          charts_dir: packaged-rag
+          target_dir: charts/kaito
+          linting: off
+
+  # goreleaser.yml makes the release a draft; publish it by hand.
   create-release:
-    needs:
-      - resolve-version
-      - publish-workspace
-      - publish-rag-controller
-      - publish-rag-service
-    uses: ./.github/workflows/github-release.yaml
-    with:
-      release_version: ${{ needs.resolve-version.outputs.release_version }}
-    secrets: inherit
+    needs: [ resolve, publish-ghcr ]
+    if: needs.resolve.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.resolve.outputs.release_version }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+          disable-sudo: true
+          disable-telemetry: true
+
+      - name: Checkout
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@8e57b58e57be52ac95949151e2777ffda8501267 # v5.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check if release already exists
+        id: check-release
+        run: |
+          if gh release view "${RELEASE_VERSION}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release ${RELEASE_VERSION} already exists, not creating it again"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Goreleaser
+        if: steps.check-release.outputs.exists == 'false'
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
+        with:
+          version: latest
+          args: release --clean --timeout 60m --verbose
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ needs.resolve.outputs.release_version }}

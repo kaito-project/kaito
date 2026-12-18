@@ -16,41 +16,31 @@
 
 # Script to regenerate pkg/catalog/vllm_model_arch_list.txt by
 # running list_supported_llm_archs.py inside the kaito-base Docker image.
-# The image tag is read from the 'base' entry in base_images.yaml.
+# The image defaults to the one that main publishes for the current build
+# inputs; set BASE_IMAGE to use another, such as one built from a change that
+# has not merged.
 # The resulting text file (one architecture per line) is embedded in Go via
 # //go:embed in vllm_model_arch_list.go.
 #
-# Usage: ./hack/generate_vllm_arch_list.sh
+# Usage: [BASE_IMAGE=<image>] ./hack/generate_vllm_arch_list.sh
 
 set -o errexit
 set -o nounset
 set -o pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BASE_IMAGES_YAML="${ROOT_DIR}/pkg/catalog/base_images.yaml"
 OUTPUT_FILE="${ROOT_DIR}/pkg/catalog/vllm_model_arch_list.txt"
-BASE_REGISTRY="mcr.microsoft.com/aks/kaito/kaito-base"
-
-# ---------------------------------------------------------------------------
-# 1. Read the base image tag from base_images.yaml
-# ---------------------------------------------------------------------------
-if ! command -v yq &>/dev/null; then
-    echo "ERROR: 'yq' is required but not found in PATH" >&2
-    exit 1
-fi
+DEFAULT_REPOSITORY="ghcr.io/kaito-project/kaito/kaito-base"
 
 if ! command -v docker &>/dev/null; then
     echo "ERROR: 'docker' is required but not found in PATH" >&2
     exit 1
 fi
 
-BASE_TAG=$(yq '.images[] | select(.name == "base") | .tag' "${BASE_IMAGES_YAML}")
-if [[ -z "${BASE_TAG}" ]]; then
-    echo "ERROR: could not find 'base' image tag in ${BASE_IMAGES_YAML}" >&2
-    exit 1
-fi
-
-IMAGE="${BASE_REGISTRY}:${BASE_TAG}"
+# ---------------------------------------------------------------------------
+# 1. Pick the base image
+# ---------------------------------------------------------------------------
+IMAGE="${BASE_IMAGE:-${DEFAULT_REPOSITORY}:$("${ROOT_DIR}/hack/base-image-hash.sh" base)}"
 echo "Using base image: ${IMAGE}"
 
 # ---------------------------------------------------------------------------

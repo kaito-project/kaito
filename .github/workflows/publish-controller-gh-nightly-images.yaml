@@ -107,3 +107,33 @@ jobs:
           REGISTRY: ${{ steps.get-registry.outputs.registry_repository }}
           IMAGE_NAME: ${{ matrix.image_name }}
           IMG_TAG: ${{ steps.get-image-tag.outputs.img_tag }}
+
+  # Points latest at the base images of the same commit, so that a nightly
+  # controller can be installed with baseImageTag=latest. No tag is added per
+  # night: the content hash already names each image.
+  tag-base-images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+          disable-sudo: true
+          disable-telemetry: true
+
+      - name: Checkout
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          ref: ${{ github.event.inputs.git_ref || 'main' }}
+
+      - name: Login to ${{ env.REGISTRY }}
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag kaito-base and kaito-base-cpu as latest
+        run: |
+          export GHCR_REPO="$(echo "${REGISTRY}/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          .github/base_images.sh tag latest

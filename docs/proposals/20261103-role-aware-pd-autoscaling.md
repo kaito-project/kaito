@@ -296,7 +296,7 @@ Reuse KEDA's existing ScaledObject/HPA integration; none of these options requir
 
 ## Phase 2: Coordinated Scaling
 
-**Proposed follow-up after completing Option #3; not implemented.** Phase 1 and its default behavior remain unchanged. Coordinated mode makes joint P/D decisions instead of running two independent HPA control loops; it does **not** enforce a fixed P:D ratio.
+**Proposed follow-up after completing Option #3; not implemented.** Phase 1 and its default behavior remain unchanged. Coordinated mode makes joint P/D decisions instead of running two independent HPA control loops. By default the P:D ratio may vary; an optional `ratio` constrains targets to fixed proportions.
 
 ### API and Policy Reuse
 
@@ -309,16 +309,34 @@ spec:
 ```
 
 - `spec.scaling.mode` accepts `Independent | Coordinated`. Omission or `Independent` preserves Phase 1, including existing fixed/default/external behavior for roles without `scaling`; mode alone does not enable autoscaling.
-- `roles[].scaling` remains the sole policy source. Reuse its bounds, selected Gauge/Histogram metric, thresholds and Histogram-only window/default. Apply the same complete-policy validation; do not duplicate policy at the top level or add a new policy CRD.
+- `roles[].scaling` remains the sole source of per-role bounds and metric policy. Reuse its selected Gauge/Histogram metric, thresholds and Histogram-only window/default. Apply the same complete-policy validation; the optional top-level `ratio` adds only a cross-role constraint, not duplicate role policies or a new policy CRD.
 - Initial coordinated scope requires exactly the supported prefill/decode pair, both with valid policies and no explicit `replicas`. Keep replicas nil after defaulting/persistence. Reject incomplete pairs, unsupported modes, competing MRI annotation inputs and fixed/independent role mixtures; reject detectable external-writer conflicts or block activation.
+
+### Optional Fixed P:D Ratio
+
+Add `ratio` under `spec.scaling` to scale in units of Prefill/Decode Workspaces; no separate `strategy` field is needed:
+
+```yaml
+spec:
+  scaling:
+    mode: Coordinated
+    ratio:
+      prefill: 1
+      decode: 2
+```
+
+- **Validation:** ratio requires explicit `Coordinated` mode and both positive integers. Normalize equivalent ratios (e.g. `2:4` → `1:2`). For ratio `p:d`, choose integer units `m` with targets `(p*m, d*m)`; derive `minUnits = max(ceil(P.min/p), ceil(D.min/d))` and `maxUnits = min(floor(P.max/p), floor(D.max/d))`. Reject empty ranges; clamp units, not each role separately.
+- **Decision:** initially add at most one unit when either role exceeds its upper threshold, and remove at most one only when both remain below their lower thresholds and safety/stabilization checks pass. A role may expand without its own pressure as part of the requested ratio. Invalid snapshots or unresolved actions hold new plans; evaluate shrink in whole units, not by rounding two independent single-replica decrements.
+- **Execution:** fixed proportions constrain plan targets, not transient desired/Ready counts. Keep the single executor, partial-write recovery and targeted drain/removal; a unit need not be removed simultaneously. On activation or ratio changes, invalidate stale plans, settle in-flight actions and align upward without reducing current desired counts; block if bounds prevent this. Removing ratio retains capacity and resumes variable-ratio coordination. Safe bound reductions still require draining.
+- **Scope:** units count Workspaces, not GPUs or statically paired P/D instances. Keep the existing InferenceSets, InferencePool and EPP routing unchanged. Without ratio, use the role-local decision rules below; ratio changes require policy-version checks and compatible rollout/downgrade handling.
 
 ### Decision Path
 
 ```text
-roles[].scaling + P/D child identities
+roles[].scaling + optional ratio + P/D child identities
   → shared read-only collection/cache/aggregation
   → validated P/D snapshot + Ready/Pending/action state
-  → coordinator: role-local candidates → (targetP, targetD) plan
+  → coordinator: role-local candidates or unit decision → (targetP, targetD) plan
   → single scaling executor → both child InferenceSet /scale → Workspaces
 ```
 
@@ -326,7 +344,7 @@ roles[].scaling + P/D child identities
 
 Bind observations to MRI UID/generation, child UIDs and policy revision; include timestamps/window validity, successful/expected Workspace coverage, desired/Ready/Pending counts and in-flight actions. Bound freshness and P/D sampling skew. Invalidate incompatible samples on policy/source changes and warm the window after changes or restart. Preserve Gauge aggregation and Histogram **`Δsum / Δcount`**, not percentiles; explicitly handle resets, missing contributors and empty/incomplete windows.
 
-The coordinator never writes replicas. It follows three rules:
+The coordinator never writes replicas. Without ratio it follows the rules below; fixed-ratio mode uses the unit decision above while retaining snapshot validation, bounds and execution safety:
 
 1. **Validate before deciding.** If either role's required snapshot is invalid, issue no new plan and report why (**all-or-hold**). Missing data is unknown, not zero; already-started drains still need safe completion or cancellation.
 2. **Honor each role's policy.** Above the upper threshold, propose expansion; below the lower threshold for the stabilization period, propose contraction; otherwise hold. Specify/test normalization, steps, hysteresis and rate limits—reusing metrics does not reproduce HPA recommendation logic. Keep targets within role bounds.
@@ -349,15 +367,15 @@ For example, a valid Prefill expansion with Decode headroom and no pending actio
 
 Gate annotation projection and scaler reconciliation by mode **and handoff state**; coordinated mode must not retain an active MRI-managed auto-provision gate. A leader lease or mode edit alone does not fence an HPA. If ownership or the destination controller cannot be confirmed, block the transition and preserve safe capacity; never silently adopt/delete manual or external autoscalers. Persist transition state for recovery and expose ownership, target/scheduled/Ready capacity and blocked reasons.
 
-Dropping mode selects Independent, not fixed replicas; fixed-count handoff still requires explicit targets. Before downgrading to a version without coordinated support, complete a supported handoff—unknown-field pruning is not safe. Preserve standalone APIs, unrelated metadata and Phase 1 behavior. No MRI `/scale`, new InferenceSet policy schema or upstream KEDA API is needed. Node/GPU provisioning and tensor/pipeline parallelism changes remain out of scope.
+Dropping mode selects Independent, not fixed replicas, and requires removing ratio if present; fixed-count handoff still requires explicit targets. Before downgrading to a version without coordinated support, complete a supported handoff—unknown-field pruning is not safe. Preserve standalone APIs, unrelated metadata and Phase 1 behavior. No MRI `/scale`, new InferenceSet policy schema or upstream KEDA API is needed. Node/GPU provisioning and tensor/pipeline parallelism changes remain out of scope.
 
 ### Implementation and Validation
 
-- [ ] Add mode to MRI API/base and Helm CRDs, generated code, admission and examples; retain role validation and ownership-aware defaults.
+- [ ] Add mode and optional ratio to MRI API/base and Helm CRDs, generated code, admission and examples; retain role validation and ownership-aware defaults.
 - [ ] Implement the read-only snapshot path, coordinator, executor and recoverable handoff protocol. Define component placement, status/drain contracts, decision age, stabilization/rate limits and pending-action expiry before shipping; avoid speculative user-facing knobs.
 - [ ] Test policy reuse and Gauge/Histogram equivalence, nil replicas, invalid inputs, stale/skewed/missing data, counter resets and incomplete windows; test asymmetric bottlenecks, mixed candidates and Pending deduplication.
 - [ ] Test bounds/policy edits, expired plans, partial writes, child recreation, restart, targeted drain/removal and both handoff directions, including attempted HPA recreation and external conflicts. Verify single-writer ownership and standalone/Independent regression behavior.
-- [ ] Validate rollout/downgrade and compare modes under the same role policies/workload. Document observed behavior without assuming that an API change improves performance.
+- [ ] Test ratio normalization, feasible unit bounds, expansion-OR/shrink-AND, whole-unit rounding, non-proportional activation and ratio edits/removal. Validate rollout/downgrade and compare independent, variable-ratio and fixed-ratio coordination under the same role policies/workload without assuming performance gains.
 
 ## References
 

@@ -1,0 +1,122 @@
+name: E2E Tests
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Test suite"
+        required: true
+        type: choice
+        default: workspace
+        options:
+          - workspace
+          - ragengine
+      os_sku:
+        description: "Node OS (workspace suite only). azurelinux runs the AzureLinux tests"
+        required: false
+        type: choice
+        default: ubuntu
+        options:
+          - ubuntu
+          - azurelinux
+      ginkgo_label:
+        description: "Ginkgo label filter (workspace suite on ubuntu only)"
+        required: false
+        type: string
+        default: ""
+      region:
+        description: "Azure location (empty = eastus for azurelinux, else polandcentral)"
+        required: false
+        type: string
+        default: ""
+      node_provisioner:
+        description: "Node provisioner"
+        required: false
+        type: choice
+        default: "gpuprovisioner"
+        options:
+          - gpuprovisioner
+          - azkarpenter
+      k8s_version:
+        description: "AKS Kubernetes version"
+        required: false
+        type: string
+        default: "1.35"
+      git_sha:
+        description: "Git SHA to test (empty = the selected ref)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  id-token: write # This is required for requesting the JWT
+  contents: read # This is required for actions/checkout
+
+jobs:
+  # Picks the suites: by changed files on a pull request, by input otherwise.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      workspace: ${{ steps.pick.outputs.workspace }}
+      ragengine: ${{ steps.pick.outputs.ragengine }}
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          # A pull request is checked out as a merge commit: its first parent is the base.
+          fetch-depth: 2
+
+      - id: pick
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            echo "workspace=$([[ "${SUITE}" == workspace ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+            echo "ragengine=$([[ "${SUITE}" == ragengine ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(git diff --name-only HEAD^1 HEAD)"
+          echo "${files}"
+          has() { grep -qE "$@" <<<"${files}" && echo true || echo false; }
+          {
+            echo "workspace=$(has -v '^(docs|examples|website|hack)/|\.(md|mdx|png|jpg)$')"
+            echo "ragengine=$(has '^(test/rage2e|internal/rag|internal/controller/ragengine|internal/webhook/ragengine|presets/ragengine|charts/kaito/ragengine)/|^\.github/workflows/ragengine-e2e-workflow\.yaml$')"
+          } >> "$GITHUB_OUTPUT"
+
+  # Required check "run-e2e / e2e-tests-gpuprovisioner": keep the job name.
+  run-e2e:
+    needs: changes
+    if: needs.changes.outputs.workspace == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      statuses: write
+      packages: read # Log in to GHCR for the base images
+    uses: ./.github/workflows/e2e-workflow.yaml
+    with:
+      pull_request_number: ${{ github.event.pull_request.number }}
+      git_sha: ${{ github.event.pull_request.head.sha || inputs.git_sha || github.sha }}
+      node_provisioner: ${{ inputs.node_provisioner || 'gpuprovisioner' }}
+      ginkgo_label: ${{ inputs.os_sku == 'azurelinux' && 'AzureLinux' || inputs.ginkgo_label || '' }}
+      region: ${{ inputs.region || (inputs.os_sku == 'azurelinux' && 'eastus' || 'polandcentral') }}
+      k8s_version: ${{ inputs.k8s_version || '1.35' }}
+
+  run-rag-e2e:
+    needs: changes
+    if: needs.changes.outputs.ragengine == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      statuses: write
+      packages: read # Log in to GHCR for the base images
+    uses: ./.github/workflows/ragengine-e2e-workflow.yaml
+    with:
+      git_sha: ${{ github.event.pull_request.head.sha || inputs.git_sha || github.sha }}
+      node_provisioner: ${{ inputs.node_provisioner || 'gpuprovisioner' }}
+      region: ${{ inputs.region || 'polandcentral' }}
+      k8s_version: ${{ inputs.k8s_version || '1.35' }}

@@ -1,4 +1,7 @@
-name: Publish RAGEngine MCR image
+# Legacy: release.yaml now does this in its own run. Kept only because the
+# release pipelines of release-0.12 and release-0.13 dispatch to it; delete it
+# once release-0.13 is out of support.
+name: 'Legacy: Publish RAGEngine MCR image'
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +16,6 @@ permissions:
   packages: write
 
 env:
-  GO_VERSION: '1.26.11'
   IMAGE_NAME: 'ragengine'
 
 jobs:
@@ -37,11 +39,6 @@ jobs:
           sudo tar -zxf "./oras_${VER}_linux_amd64.tar.gz" -C '/usr/local/bin'
           rm -f "./oras_${VER}_linux_amd64.tar.gz"
 
-      - name: Set up Go ${{ env.GO_VERSION }}
-        uses: actions/setup-go@v5.5.0
-        with:
-          go-version: ${{ env.GO_VERSION  }}
-
       - name: Set Image tag
         run: |
           ver=${{ github.event.client_payload.tag || github.event.inputs.tag }}
@@ -52,6 +49,11 @@ jobs:
           fetch-depth: 0
           submodules: true
           ref: ${{ github.event.client_payload.tag || github.event.inputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5.5.0
+        with:
+          go-version-file: go.mod
 
       - name: Authenticate to ACR
         run: |

@@ -30,6 +30,8 @@ builds:
       - CGO_ENABLED=0
       - GO111MODULE=on
 release:
+  # A maintainer publishes the draft once the Release workflow is green.
+  draft: true
   prerelease: auto
   header: |
     ## {{.Tag}} - {{ time "2006-01-02" }}

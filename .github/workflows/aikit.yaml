@@ -11,6 +11,12 @@ on:
   pull_request:
     branches:
       - main
+    paths:
+      - 'internal/controller/workspace/**'
+      - 'internal/inference/**'
+      - 'api/**'
+      - 'charts/kaito/workspace/**'
+      - '.github/workflows/aikit.yaml'
 
 permissions:
   contents: read

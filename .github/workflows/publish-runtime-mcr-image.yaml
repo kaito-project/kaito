@@ -22,7 +22,6 @@ on:
         type: string
 
 env:
-    GO_VERSION: "1.26.11"
     BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
 
 permissions:

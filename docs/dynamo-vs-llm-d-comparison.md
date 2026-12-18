@@ -17,7 +17,7 @@ Both are **orchestration layers** for LLM inference, sitting above inference eng
 
 - **Dynamo**:
    - https://github.com/ai-dynamo/dynamo
-   - **architecture**: https://github.com/ai-dynamo/dynamo/blob/main/docs/design-docs/architecture.md
+   - **architecture**: https://github.com/ai-dynamo/dynamo/blob/main/docs/fern/pages/developer-guide/knowledge-base/concepts/system-architecture/architecture.md
 - **llm-d**:
    - https://github.com/llm-d/llm-d
    - **architecture**: https://github.com/llm-d/llm-d-inference-scheduler/blob/main/docs/architecture.md

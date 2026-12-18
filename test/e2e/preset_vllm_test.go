@@ -62,7 +62,7 @@ var _ = Describe("Workspace Preset on vllm runtime", func() {
 	// this longest execution unit first so it neither forms the tail of the
 	// suite nor gets skipped by --fail-fast after a later GPU-provisioning flake.
 	Context("with the shared inference gateway", Ordered, ContinueOnFailure, SpecPriority(100), func() {
-		It("should perform P/D disaggregated inference with KV cache transfer successfully", utils.GinkgoLabelFastCheck, func() {
+		It("should perform P/D disaggregated inference with KV cache transfer successfully", func() {
 			// Fail early if Istio CRDs are not installed
 			Expect(isIstioCRDAvailable()).To(BeTrue(), "Istio CRDs must be available for P/D traffic validation")
 

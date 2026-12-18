@@ -9,7 +9,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main, release-**]
-  # Bot PRs do not trigger pull_request runs; bump-vulnerable-deps.yaml dispatches this instead.
+  # Bot PRs do not trigger pull_request runs; bump-chart-deps.yaml dispatches this instead.
   workflow_dispatch:
 
 permissions:

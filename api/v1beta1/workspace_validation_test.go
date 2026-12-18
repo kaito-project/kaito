@@ -1098,14 +1098,14 @@ func TestResourceSpecValidateUpdate(t *testing.T) {
 			expectErrs: true,
 		},
 		{
-			name: "Immutable Count Cannot Be Removed",
+			name:        "Immutable Count Cannot Be Removed",
 			newResource: &ResourceSpec{},
 			oldResource: &ResourceSpec{
 				Count: pointerToInt(5),
 			},
 			provisioner: env.NodeProvisionerBYO,
-			errContent: "field is immutable",
-			expectErrs: true,
+			errContent:  "field is immutable",
+			expectErrs:  true,
 		},
 		// NAP Enabled Cases
 		{

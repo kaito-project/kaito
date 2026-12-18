@@ -39,6 +39,19 @@ No plan to move to 1.0.0 unless there is a major design change like an incompati
     - Applicable fixes, including security fixes, may be cherry-picked from main into the latest supported minor release-X.Y branches.
     - Patch release, cut from a release-X.Y branch
 
+## Cutting a Release
+
+A release is one run of the [Release workflow](../.github/workflows/release.yaml).
+
+1. Push the tag `vX.Y.Z` (or `vX.Y.Z-rc.W`) on the `release-X.Y` branch.
+2. Open the `Release` run and approve the `preset-env` deployments. This builds the base images, publishes the workspace, RAG controller and RAG service images to GHCR, and creates a draft GitHub release.
+3. Approve the `publish-mcr` deployments in the same run. This publishes the three images to MCR and then the Helm charts.
+4. When the run is green, review the draft release notes and publish the release.
+
+If a job fails, use "Re-run failed jobs". To redo a single component, start the workflow manually with the tag selected under "Use workflow from" and choose the component. An image tag that already exists in MCR is never rebuilt.
+
+Release branches up to `release-0.13` carry the previous pipeline: their MCR and Helm chart steps run as separate `Legacy:` workflows, each with its own approval.
+
 ## Supported Releases
 
 Applicable fixes, including security fixes, may be cherry-picked into the release branch, depending on severity and feasibility. Patch releases are cut from that branch as needed.

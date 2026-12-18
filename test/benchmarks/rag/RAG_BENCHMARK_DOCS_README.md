@@ -53,7 +53,7 @@ Token Usage:
 ## 📖 Documentation
 
 - **[RAG_BENCHMARK_DOCS_GUIDE.md](./RAG_BENCHMARK_DOCS_GUIDE.md)** - Complete guide with architecture, configuration options, and troubleshooting
-- **[benchmark_results/](../benchmark_results/)** - Results output directory
+- **`benchmark_results/`** - Results output directory
 
 ## 🎯 Key Features
 

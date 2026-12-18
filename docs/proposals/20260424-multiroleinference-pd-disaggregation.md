@@ -959,7 +959,7 @@ curl -s http://<gateway-ip>/v1/chat/completions \
 - [MultiRoleInference proposal (PR #1846)](https://github.com/kaito-project/kaito/pull/1846)
 - llm-d EPP migration proposal (planned — not yet submitted)
 - [llm-d inference scheduler](https://github.com/llm-d/llm-d-inference-scheduler)
-- [llm-d disagg-profile-handler](https://github.com/llm-d/llm-d-inference-scheduler/tree/main/pkg/plugins)
+- [llm-d disagg-profile-handler](https://github.com/llm-d/llm-d-inference-scheduler/tree/main/pkg/epp/framework/plugins/scheduling/profilehandler/disagg)
 - [keda-kaito-scaler](https://github.com/kaito-project/keda-kaito-scaler)
 - [vLLM disaggregated prefill](https://docs.vllm.ai/en/latest/features/disagg_prefill.html)
 - [Gateway API Inference Extension](https://github.com/kubernetes-sigs/gateway-api-inference-extension)

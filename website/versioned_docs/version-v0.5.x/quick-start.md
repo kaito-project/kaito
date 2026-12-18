@@ -102,4 +102,4 @@ kubectl run -it --rm --restart=Never curl --image=curlimages/curl -- curl -X POS
 
 - **Learn More**: Explore the full range of supported models in the [presets documentation](https://github.com/kaito-project/kaito/tree/main/presets)
 - **Advanced Usage**: Learn about [workspace configurations](https://github.com/kaito-project/kaito/blob/main/api/v1alpha1/workspace_types.go)
-- **Contributing**: See how to [contribute new models](https://github.com/kaito-project/kaito/blob/main/docs/How-to-add-new-models.md)
+- **Contributing**: See how to [contribute new models](preset-onboarding)

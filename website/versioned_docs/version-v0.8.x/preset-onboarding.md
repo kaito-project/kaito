@@ -11,7 +11,7 @@ This step is done by the requester. The requester should make a PR to describe t
 
 ## Step 2: Validate and test the model
 
-This step is done by KAITO maintainers. Based on the information provided in the proposal, KAITO maintainers will download the model and test it using the specified runtime. The entire process is automated via GitHub actions when KAITO maintainers file a PR to add the model to the [supported\_models.yaml](https://github.com/kaito-project/kaito/blob/main/presets/workspace/models/supported_models.yaml).
+This step is done by KAITO maintainers. Based on the information provided in the proposal, KAITO maintainers will download the model and test it using the specified runtime. The entire process is automated via GitHub actions when KAITO maintainers file a PR to add the model to the [supported\_models.yaml](https://github.com/kaito-project/kaito/blob/v0.8.1/presets/workspace/models/supported_models.yaml).
 
 
 ## Step 3: Push model image to MCR

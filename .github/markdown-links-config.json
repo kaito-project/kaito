@@ -1,4 +1,15 @@
 {
+  "ignorePatterns": [
+    {
+      "pattern": "^/img/"
+    },
+    {
+      "pattern": "^[a-z0-9-]+(#[^/]*)?$"
+    },
+    {
+      "pattern": "^https://[a-z0-9-]+\\.slack\\.com/"
+    }
+  ],
   "aliveStatusCodes": [
     200,
     203,

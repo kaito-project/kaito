@@ -11,21 +11,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Bump dependencies to the versions that fix the findings in Trivy reports.
+"""Raise Python pins to the versions that fix the findings in Trivy reports.
 
-Usage: bump_vulnerable_deps.py go <report.json>...
-       bump_vulnerable_deps.py python --requirements <file> [--exclude <name>]...
-                                      <report.json>...
+Usage: bump_vulnerable_deps.py --requirements <file> [--exclude <name>]...
+                               <report.json>...
 
 A report is the output of "trivy image --format json". Only findings with a
-fixed version are acted on, and each dependency moves to the lowest version
-that fixes all of its findings.
-
-go      Runs "go get" and "go mod tidy" for the vulnerable modules. The Go
-        standard library is skipped: hack/bump-go-toolchain.sh bumps it.
-python  Raises the pins in a requirements file. A package the file does not
-        list gets a ">=" floor at the end of the file, with its findings in a
-        comment. Pins capped below the fix are reported and left alone.
+fixed version are acted on, and each package moves to the lowest version that
+fixes all of its findings. A package the requirements file does not list gets
+a ">=" floor at the end of the file, with its findings in a comment. Pins
+capped below the fix are reported and left alone.
 
 When running in GitHub Actions, "changes" and "skipped" are written to
 $GITHUB_OUTPUT as Markdown lists.
@@ -35,7 +30,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 from dataclasses import dataclass, field
 
@@ -55,7 +49,6 @@ class Fix:
     installed: str
     version: str = ""
     ids: list[str] = field(default_factory=list)
-    unparsed: list[str] = field(default_factory=list)
 
 
 def parse(version: str) -> tuple[int, ...] | None:
@@ -67,21 +60,19 @@ def normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def collect(reports: list[str], pkg_type: str) -> dict[str, Fix]:
+def collect(reports: list[str]) -> dict[str, Fix]:
     """Maps each vulnerable package to the lowest version fixing its findings."""
     fixes: dict[str, Fix] = {}
     for path in reports:
         with open(path) as f:
             report = json.load(f)
         for result in report.get("Results") or []:
-            if result.get("Type") != pkg_type:
+            if result.get("Type") != "python-pkg":
                 continue
             for vuln in result.get("Vulnerabilities") or []:
                 if not vuln.get("FixedVersion"):
                     continue
-                name = vuln["PkgName"]
-                if pkg_type == "python-pkg":
-                    name = normalize(name)
+                name = normalize(vuln["PkgName"])
                 fix = fixes.setdefault(name, Fix(installed=vuln["InstalledVersion"]))
                 vuln_id = vuln["VulnerabilityID"]
                 installed = parse(vuln["InstalledVersion"])
@@ -91,7 +82,6 @@ def collect(reports: list[str], pkg_type: str) -> dict[str, Fix]:
                     if installed and (parse(v) or ()) > installed
                 ]
                 if not candidates:
-                    fix.unparsed.append(vuln_id)
                     continue
                 lowest = min(candidates, key=parse)
                 if vuln_id not in fix.ids:
@@ -99,24 +89,6 @@ def collect(reports: list[str], pkg_type: str) -> dict[str, Fix]:
                 if not fix.version or parse(lowest) > parse(fix.version):
                     fix.version = lowest
     return fixes
-
-
-def bump_go(fixes: dict[str, Fix]) -> tuple[list[str], list[str]]:
-    changes, skipped, targets = [], [], []
-    for module, fix in sorted(fixes.items()):
-        if module == "stdlib":
-            continue
-        if not fix.version:
-            skipped.append(f"`{module}`: no usable fixed version")
-            continue
-        targets.append(f"{module}@v{fix.version}")
-        changes.append(
-            f"`{module}` {fix.installed} -> v{fix.version} ({', '.join(fix.ids)})"
-        )
-    if targets:
-        subprocess.run(["go", "get", *targets], check=True)
-        subprocess.run(["go", "mod", "tidy"], check=True)
-    return changes, skipped
 
 
 def raise_pin(spec: str, version: str) -> str | None:
@@ -191,23 +163,16 @@ def bump_python(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    commands = parser.add_subparsers(dest="command", required=True)
-    go = commands.add_parser("go")
-    go.add_argument("reports", nargs="+")
-    python = commands.add_parser("python")
-    python.add_argument("--requirements", required=True)
-    python.add_argument("--exclude", action="append", default=[])
-    python.add_argument("reports", nargs="+")
+    parser.add_argument("--requirements", required=True)
+    parser.add_argument("--exclude", action="append", default=[])
+    parser.add_argument("reports", nargs="+")
     args = parser.parse_args()
 
-    if args.command == "go":
-        changes, skipped = bump_go(collect(args.reports, "gobinary"))
-    else:
-        changes, skipped = bump_python(
-            collect(args.reports, "python-pkg"),
-            args.requirements,
-            {normalize(name) for name in args.exclude},
-        )
+    changes, skipped = bump_python(
+        collect(args.reports),
+        args.requirements,
+        {normalize(name) for name in args.exclude},
+    )
 
     for title, items in (("Bumped", changes), ("Skipped", skipped)):
         print(f"{title}:" if items else f"{title}: nothing")

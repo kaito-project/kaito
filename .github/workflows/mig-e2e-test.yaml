@@ -71,7 +71,6 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: "1.26.11"
   VM_SIZE: ${{ github.event.inputs.vm_size || 'Standard_NC24ads_A100_v4' }}
   # The default e2e region (polandcentral) allows only A10 VMs; A100 runs in
   # eastus, as in preset-model-regression.

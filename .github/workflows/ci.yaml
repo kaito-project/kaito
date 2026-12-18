@@ -1,0 +1,310 @@
+name: CI
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, release-**]
+  # Bot PRs do not trigger pull_request runs; bump-chart-deps.yaml dispatches this instead.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Jobs below are skipped, not left pending, when their files did not change.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      python: ${{ steps.diff.outputs.python }}
+      markdown: ${{ steps.diff.outputs.markdown }}
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          # A pull request is checked out as a merge commit: its first parent is the base.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+
+      - id: diff
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          if ! files="$(git diff --name-only "${BASE}" HEAD)"; then
+            echo "::warning::could not list the changed files, running every job"
+            printf '%s=true\n' code python markdown >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "${files}"
+          has() { grep -qE "$@" <<<"${files}" && echo true || echo false; }
+          {
+            echo "code=$(has -v '^docs/|\.(md|mdx|png|jpg)$')"
+            echo "python=$(has '\.py$')"
+            echo "markdown=$(has '\.md$|^docs/')"
+          } >> "$GITHUB_OUTPUT"
+
+  go-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+          disable-sudo: true
+          disable-telemetry: true
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@8e57b58e57be52ac95949151e2777ffda8501267 # v5.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet
+        run: |
+          make vet
+      - name: Run golangci-lint
+        run: make lint
+
+  python-lint:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      - name: Ruff linter
+        uses: astral-sh/ruff-action@v3
+        with:
+          # Update output format to enable automatic inline annotations.
+          args: check --output-format=github .
+
+      # Check formatting without making changes.
+      - name: Ruff format check
+        run: ruff format --check .
+
+  # Required check: keep the job name.
+  unit-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: [ "self-hosted" ]
+    environment: unit-tests
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+          disable-sudo: true
+          disable-telemetry: true
+
+      - name: Check out the code
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@8e57b58e57be52ac95949151e2777ffda8501267 # v5.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Generate APIs
+        run: |
+          make generate
+
+      - name: Install deadcode
+        run: go install golang.org/x/tools/cmd/deadcode@latest
+
+      - name: Run deadcode check
+        run: |
+          output=$(deadcode -test ./... 2>&1)
+          if [ -n "$output" ]; then
+            echo "Dead code detected:"
+            echo "$output"
+            exit 1
+          fi
+          echo "No dead code found."
+
+      - name: Run unit tests & Generate coverage
+        run: |
+          make unit-test
+
+      - name: Run inference api e2e tests
+        run: |
+          DEVICE=cpu make inference-api-e2e
+
+      - name: Compare base image configs
+        run: |
+          make verify-base-image-metadata
+
+      - name: Upload Codecov report
+        uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7 # v5.5.1
+        with:
+          verbose: true
+          files: ./coverage.txt
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+  rag-unit-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    environment: unit-tests
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+          disable-sudo: true
+          disable-telemetry: true
+
+      - name: Check out the code
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Prepare private NLTK data directory
+        run: |
+          # NLTK rejects the group-writable bundled cache in the hosted Python
+          # installation. LlamaIndex honors NLTK_DATA for both reads and downloads.
+          # Use a fresh mode-0700 directory under HOME, not a shared /tmp ancestor.
+          nltk_data="$(mktemp -d "$HOME/kaito-nltk-data.XXXXXX")"
+          echo "NLTK_DATA=$nltk_data" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        env:
+          PIP_NO_CACHE_DIR: "1"
+        run: |
+          python -m pip index versions kaito-guardrail-core --index-url https://pypi.org/simple
+          make rag-service-test
+
+      - name: Upload Coverage to Codecov
+        uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7 # v5.5.1
+        with:
+          verbose: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+  license-header:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: Go
+            extension: '*.go'
+            boilerplate_file: 'hack/boilerplate.go.txt'
+            ignore_pattern: '*/*.deepcopy.go'
+          - language: Python
+            extension: '*.py'
+            boilerplate_file: 'hack/boilerplate.python.txt'
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+          disable-sudo: true
+          disable-telemetry: true
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Check ${{ matrix.language }} file headers
+        run: |
+          boilerplate_file="${{ matrix.boilerplate_file }}"
+          extension="${{ matrix.extension }}"
+          ignore_pattern="${{ matrix.ignore_pattern }}"
+
+          boilerplate_content=$(cat "$boilerplate_file")
+          boilerplate_lines=$(awk 'END{print NR}' "$boilerplate_file")
+
+          boilerplate_content=$(cat "$boilerplate_file")
+          boilerplate_lines=$(grep -c '^' "$boilerplate_file")
+
+          find_cmd="find . -type f -name '$extension'"
+          if [ -n "$ignore_pattern" ]; then
+            find_cmd="$find_cmd -not -path '$ignore_pattern'"
+          fi
+
+          # Find all relevant files
+          mapfile -t files < <(eval $find_cmd)
+
+          exit_code=0
+
+          for file in "${files[@]}"; do
+            # Get the header of the current file
+            header=$(head -n "$boilerplate_lines" "$file")
+
+            # Compare header with boilerplate
+            if [ "$header" != "$boilerplate_content" ]; then
+              echo "::error file=$file::File '$file' is missing or has an incorrect boilerplate header."
+              exit_code=1
+            fi
+          done
+
+          if [ $exit_code -ne 0 ]; then
+            echo "Please add the content of '$boilerplate_file' to the beginning of the listed files."
+          else
+            echo "Boilerplate check passed for all ${{ matrix.language }} files."
+          fi
+          exit $exit_code
+
+  # https://github.com/codespell-project/actions-codespell
+  codespell:
+    name: Check for spelling errors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      - uses: codespell-project/actions-codespell@8d1a4b1bd974b8082be0842c2e7e57c8bf6b9b63
+        with:
+          check_filenames: true
+          skip: ./.git,./.github/workflows/ci.yaml,.git,*.png,*.jpg,*.svg,*.sum,./vendor,go.sum,./website/package-lock.json,./website/yarn.lock,./presets/workspace/test/falcon-benchmark/plot.ipynb
+          ignore_words_list: "AKS,aks,allReady,complies,ro,NotIn"
+
+  markdown-link-check:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.markdown == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+          disable-sudo: true
+          disable-telemetry: true
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      - uses: gaurav-nelson/github-action-markdown-link-check@5c5dfc0ac2e225883c0e5f03a85311ec2830d368 # v1
+        with:
+          # this will only show errors in the output
+          use-quiet-mode: "yes"
+          # this will show detailed HTTP status for checked links
+          use-verbose-mode: "yes"
+          config-file: ".github/markdown-links-config.json"
+          # Only the files the pull request changes; older files have links that are already dead.
+          check-modified-files-only: "yes"
+          base-branch: ${{ github.base_ref }}

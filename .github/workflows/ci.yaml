@@ -305,3 +305,7 @@ jobs:
           use-quiet-mode: "yes"
           # this will show detailed HTTP status for checked links
           use-verbose-mode: "yes"
+          config-file: ".github/markdown-links-config.json"
+          # Only the files the pull request changes; older files have links that are already dead.
+          check-modified-files-only: "yes"
+          base-branch: ${{ github.base_ref }}

@@ -129,5 +129,5 @@ After building the image, you can use it in your KAITO workspace configuration b
 For more information on creating custom models, refer to the [AIKit documentation](https://kaito-project.github.io/aikit/docs/create-images).
 
 :::info
-AIKit supports a subset of backends, (such as [`llama.cpp`](https://kaito-project.github.io/aikit/docs/llama-cpp), [`diffusers`](https://kaito-project.github.io/aikit/docs/diffusion), `exllamav2`, and others) from [LocalAI](https://localai.io/) at this time. Please see [Inference Supported Backends](https://kaito-project.github.io/aikit/docs/) section for more details, and updates.
+AIKit supports a subset of backends, (such as [`llama.cpp`](https://kaito-project.github.io/aikit/docs/llama-cpp), [`diffusers`](https://kaito-project.github.io/aikit/docs/diffusion), [`exllamav2`](https://kaito-project.github.io/aikit/docs/exllama2), and others) from [LocalAI](https://localai.io/) at this time. Please see [Inference Supported Backends](https://kaito-project.github.io/aikit/docs/) section for more details, and updates.
 :::

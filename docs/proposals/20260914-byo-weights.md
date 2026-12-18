@@ -143,7 +143,7 @@ Native dtype parsing is new; the current wrapper defaults native models to BF16.
 
 ## Model metadata and memory estimation
 
-The [estimator](../../internal/estimator/nodesestimator/estimator.go) sizes from a registered model's weight-file size and per-token cache bytes. Preset and Hugging Face models obtain the weight size from an actual file listing, which custom mode has no equivalent of.
+The [estimator](../../pkg/workspace/estimator/nodesestimator/estimator.go#L100) sizes from a registered model's weight-file size and per-token cache bytes. Preset and Hugging Face models obtain the weight size from an actual file listing, which custom mode has no equivalent of.
 
 Custom mode closes that gap by having the operator declare the size in the `model_size_bytes` ConfigMap key rather than deriving it; everything else the estimator consumes is already produced by the shared generator. Never resolve `custom` through the preset registry or bypass sizing with an empty name.
 

@@ -9,8 +9,8 @@ KAITO integrates with [Gateway API Inference Extension](https://gateway-api-infe
 Gateway API Inference Extension extends [Gateway API](https://gateway-api.sigs.k8s.io/) with inference-focused backends and behaviors. It adds:
 
 - [InferencePool](https://gateway-api-inference-extension.sigs.k8s.io/api-types/inferencepool/) CRD to represent model-serving backends
-- A reference [Endpoint Picker](https://github.com/kubernetes-sigs/gateway-api-inference-extension/tree/v1.5.0/pkg/epp) (EPP) that uses inference server metrics and policies to pick the best backend
-- Optional [Body-Based Routing](https://github.com/kubernetes-sigs/gateway-api-inference-extension/tree/v1.5.0/pkg/bbr) (BBR) that extracts model names from OpenAI-style requests and injects a header for routing purposes
+- A reference [Endpoint Picker](https://github.com/kubernetes-sigs/gateway-api-inference-extension/tree/main/pkg/epp) (EPP) that uses inference server metrics and policies to pick the best backend
+- Optional [Body-Based Routing](https://github.com/kubernetes-sigs/gateway-api-inference-extension/tree/main/pkg/bbr) (BBR) that extracts model names from OpenAI-style requests and injects a header for routing purposes
 
 KAITO uses GWIE to route requests for models to the right Workspace pods, improving latency and GPU utilization.
 
@@ -284,10 +284,10 @@ kubectl run -it --rm --restart=Never curl --image=curlimages/curl -- curl -X POS
 
 ### 4. [Optional] Deploy BBR
 
-Deploy a second KAITO Workspace and DestinationRule with a different model to demonstrate multi-model routing. This step uses [`mistral-7b-instruct`](https://github.com/kaito-project/kaito/blob/v0.7.2/examples/inference/kaito_workspace_mistral_7b-instruct.yaml) as an example:
+Deploy a second KAITO Workspace and DestinationRule with a different model to demonstrate multi-model routing. This step uses [`mistral-7b-instruct`](https://github.com/kaito-project/kaito/blob/main/examples/inference/kaito_workspace_mistral_7b-instruct.yaml) as an example:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/kaito-project/kaito/refs/tags/v0.7.2/examples/inference/kaito_workspace_mistral_7b-instruct.yaml
+kubectl apply -f https://raw.githubusercontent.com/kaito-project/kaito/refs/heads/main/examples/inference/kaito_workspace_mistral_7b-instruct.yaml
 kubectl apply -f https://raw.githubusercontent.com/kaito-project/kaito/refs/heads/main/examples/gateway-api-inference-extension/destinationrule-mistral-7b-instruct.yaml
 ```
 

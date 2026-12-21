@@ -45,6 +45,9 @@ certifi>=2026.10.19
 # RunAI Model Streamer for model streaming from cloud blob storage (az://, s3://, gs://)
 runai-model-streamer==0.16.0
 runai-model-streamer-azure==0.16.0
+# Workload identity tokens for Microsoft Foundry LoRA adapter sources. Also a
+# dependency of runai-model-streamer-azure; pinned so the version is controlled.
+azure-identity==1.27.1
 
 # Required by specific vLLM models
 decord==0.6.0

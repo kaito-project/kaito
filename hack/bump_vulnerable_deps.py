@@ -174,7 +174,10 @@ def bump_go(fixes: dict[str, Fix], directory: str) -> tuple[list[str], list[str]
     changes, skipped = [], []
     listed = subprocess.run(
         ["go", "list", "-m", "-f", "{{.Path}} {{.Version}}", "all"],
-        cwd=directory, check=True, capture_output=True, text=True,
+        cwd=directory,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     # The main module has no version.
     current = dict(p for p in map(str.split, listed.splitlines()) if len(p) == 2)

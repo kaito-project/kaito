@@ -47,6 +47,7 @@ import (
 	workspacecontroller "github.com/kaito-project/kaito/internal/controller/workspace"
 	"github.com/kaito-project/kaito/internal/featuregates"
 	"github.com/kaito-project/kaito/internal/inference"
+	"github.com/kaito-project/kaito/internal/inferencepool"
 	"github.com/kaito-project/kaito/internal/inferenceset"
 	"github.com/kaito-project/kaito/internal/k8s/expectations"
 	"github.com/kaito-project/kaito/internal/k8s/nodeclaim"
@@ -70,11 +71,14 @@ type InferenceSetReconciler struct {
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
 
+	// InferencePoolSources is the chart source and EPP image for generated InferencePool resources.
+	InferencePoolSources inferencepool.Sources
+
 	klogger      klog.Logger
 	expectations *expectations.ControllerExpectations
 }
 
-func NewInferenceSetReconciler(client client.Client, scheme *runtime.Scheme, log logr.Logger, Recorder record.EventRecorder) *InferenceSetReconciler {
+func NewInferenceSetReconciler(client client.Client, scheme *runtime.Scheme, log logr.Logger, Recorder record.EventRecorder, inferencePoolSources inferencepool.Sources) *InferenceSetReconciler {
 	exp := expectations.NewControllerExpectations()
 	return &InferenceSetReconciler{
 		Client:       client,
@@ -83,6 +87,8 @@ func NewInferenceSetReconciler(client client.Client, scheme *runtime.Scheme, log
 		klogger:      klog.NewKlogr().WithName("InferenceSetController"),
 		Recorder:     Recorder,
 		expectations: exp,
+
+		InferencePoolSources: inferencePoolSources,
 	}
 }
 
@@ -694,8 +700,8 @@ func (c *InferenceSetReconciler) ensureGatewayAPIInferenceExtension(ctx context.
 		}
 	}
 
-	ociRepository := manifests.GenerateInferencePoolOCIRepository(iObj)
-	helmRelease, err := manifests.GenerateInferencePoolHelmRelease(iObj)
+	ociRepository := manifests.GenerateInferencePoolOCIRepository(iObj, c.InferencePoolSources)
+	helmRelease, err := manifests.GenerateInferencePoolHelmRelease(iObj, c.InferencePoolSources)
 	if err != nil {
 		return err
 	}

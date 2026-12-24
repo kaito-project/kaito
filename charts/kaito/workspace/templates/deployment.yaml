@@ -92,6 +92,20 @@ spec:
               value: {{ .Values.cloudProviderName | quote }}
             - name: CLUSTER_NAME
               value: {{ .Values.clusterName | quote }}
+            {{- if and .Values.featureGates.distributedCache .Values.cache.providers.dacs.enabled }}
+            - name: DACS_ENABLED
+              value: "true"
+            - name: DACS_DISCOVERY_ENDPOINT
+              value: {{ .Values.cache.providers.dacs.discoveryEndpoint | quote }}
+            - name: DACS_CLIENT_IMAGE
+              value: {{ .Values.cache.providers.dacs.clientImage | quote }}
+            {{- end }}
+            {{- if and .Values.featureGates.distributedCache .Values.cache.defaultAttachment.modelWeights.provider (or (ne .Values.cache.defaultAttachment.modelWeights.provider "dacs") .Values.cache.providers.dacs.enabled) }}
+            - name: CACHE_DEFAULT_MODEL_WEIGHTS_PROVIDER
+              value: {{ .Values.cache.defaultAttachment.modelWeights.provider | quote }}
+            - name: CACHE_DEFAULT_MODEL_WEIGHTS_MODE
+              value: {{ .Values.cache.defaultAttachment.modelWeights.mode | default "Opportunistic" | quote }}
+            {{- end }}
           ports:
             - name: http-metrics
               containerPort: 8080

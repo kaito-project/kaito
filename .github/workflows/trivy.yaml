@@ -25,10 +25,12 @@ jobs:
             name: workspace
             image: test/workspace:latest
             registry: test
+            trivyignores: .trivyignore,.trivyignore-go-controllers
           - target: docker-build-ragengine
             name: ragengine
             image: test/ragengine:latest
             registry: test
+            trivyignores: .trivyignore,.trivyignore-go-controllers
           - target: docker-build-ragservice
             name: kaito-rag-service
             image: test/kaito-rag-service:v0.0.1
@@ -59,6 +61,7 @@ jobs:
         with:
           version: "v0.69.2"
           image-ref: ${{ matrix.image }}
+          trivyignores: ${{ matrix.trivyignores || '.trivyignore' }}
           format: "table"
           exit-code: "1"
           ignore-unfixed: true

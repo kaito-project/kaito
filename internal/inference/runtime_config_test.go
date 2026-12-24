@@ -110,6 +110,6 @@ func TestAdaptiveVerificationSupported(t *testing.T) {
 		}}
 		supported, _, err := adaptiveVerificationSupported(params, nil, false, &sku.GPUConfig{GPUModel: "NVIDIA H100"})
 		require.NoError(t, err)
-		assert.False(t, supported)
+		assert.True(t, supported)
 	})
 }

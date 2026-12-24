@@ -28,6 +28,8 @@ from llama_index.core import Document as LlamaDocument
 from llama_index.core import StorageContext, VectorStoreIndex, load_index_from_storage
 from llama_index.core.base.llms.types import MessageRole
 from llama_index.core.chat_engine.types import ChatMode
+from llama_index.core.indices.utils import embed_nodes
+from llama_index.core.ingestion import run_transformations
 from llama_index.core.storage.docstore import SimpleDocumentStore
 from openai.types.chat import ChatCompletionContentPartTextParam, CompletionCreateParams
 from pydantic import ValidationError
@@ -603,6 +605,35 @@ class BaseVectorStore(ABC):
             except Exception:
                 pass
 
+    def _refresh_documents(
+        self, index_name: str, documents: list[LlamaDocument]
+    ) -> list[bool]:
+        """Replace the documents that changed and report which ones did.
+
+        Does the same as VectorStoreIndex.refresh_ref_docs(), which deletes a
+        document before embedding its new version and so loses it if embedding
+        fails. Here all new versions are embedded before anything is deleted.
+        """
+        index = self.index_map[index_name]
+        nodes_by_doc_id = {}
+        for document in documents:
+            if index.docstore.get_document_hash(document.id_) == document.hash:
+                continue
+            nodes = run_transformations([document], [self.custom_transformer])
+            embeddings = embed_nodes(nodes, self.embed_model)
+            for node in nodes:
+                node.embedding = embeddings[node.node_id]
+            nodes_by_doc_id[document.id_] = nodes
+
+        for document in documents:
+            nodes = nodes_by_doc_id.get(document.id_)
+            if nodes is None:
+                continue
+            index.delete_ref_doc(document.id_, delete_from_docstore=True)
+            index.insert_nodes(nodes)
+            index.docstore.set_document_hash(document.id_, document.hash)
+        return [document.id_ in nodes_by_doc_id for document in documents]
+
     async def update_documents(self, index_name: str, documents: list[Document]):
         """Common logic for updating a document."""
         if index_name not in self.index_map:
@@ -630,11 +661,9 @@ class BaseVectorStore(ABC):
         try:
             if self.use_rwlock:
                 async with self.rwlock.writer_lock:
-                    refreshed_docs = self.index_map[index_name].refresh_ref_docs(
-                        llama_docs
-                    )
+                    refreshed_docs = self._refresh_documents(index_name, llama_docs)
             else:
-                refreshed_docs = self.index_map[index_name].refresh_ref_docs(llama_docs)
+                refreshed_docs = self._refresh_documents(index_name, llama_docs)
 
             updated_docs = []
             unchanged_docs = []

@@ -13,6 +13,7 @@
 
 
 import json
+import math
 import os
 import time
 from tempfile import TemporaryDirectory
@@ -24,6 +25,7 @@ import respx
 from fastapi import HTTPException
 from llama_index.core.embeddings import MockEmbedding
 
+from ragengine.embedding.base import BaseEmbeddingModel
 from ragengine.models import Document
 from ragengine.tests.vector_store.test_base_store import BaseVectorStoreTest
 from ragengine.vector_store.qdrant_store import QdrantVectorStoreHandler
@@ -490,3 +492,56 @@ async def test_update_document_failure_keeps_the_stored_document():
     await handler.update_documents("test_index", update)
     listed = await handler.list_documents_in_index("test_index", limit=50, offset=0)
     assert [doc.text for doc in listed.documents] == ["Short new text."]
+
+
+class TopicEmbedding(BaseEmbeddingModel):
+    """Unit vectors whose first component is the text's relevance to "KAITO"."""
+
+    def get_embedding_dimension(self) -> int:
+        return 2
+
+    def _get_text_embedding(self, text: str) -> list[float]:
+        cosine = {"exact": 1.0, "close": 0.8, "unrelated": 0.1}.get(
+            text.split()[0], 1.0
+        )
+        return [cosine, math.sqrt(1.0 - cosine**2)]
+
+    def _get_query_embedding(self, query: str) -> list[float]:
+        return self._get_text_embedding(query)
+
+
+@pytest.mark.asyncio
+@respx.mock
+@patch("requests.get")
+async def test_chat_completions_use_the_most_relevant_documents(mock_get, monkeypatch):
+    """Qdrant returns cosine similarities, so the highest scores are the most
+    relevant: they come first in the context and unrelated documents are left out."""
+    llm_url = "http://localhost:5000/v1/chat/completions"
+    monkeypatch.setattr("ragengine.inference.inference.LLM_INFERENCE_URL", llm_url)
+    mock_get.return_value.json.return_value = {"data": [{"id": "mock-model"}]}
+    message = {"role": "assistant", "content": "answer"}
+    respx.post(llm_url).mock(
+        return_value=httpx.Response(200, json={"choices": [{"message": message}]})
+    )
+    handler = QdrantVectorStoreHandler(TopicEmbedding())
+    await handler.index_documents(
+        "test_index",
+        [
+            Document(text="unrelated document"),
+            Document(text="close document"),
+            Document(text="exact document"),
+        ],
+    )
+
+    response = await handler.chat_completion(
+        {
+            "index_name": "test_index",
+            "model": "mock-model",
+            "messages": [{"role": "user", "content": "What is KAITO?"}],
+        }
+    )
+
+    assert [node.text for node in response.source_nodes] == [
+        "exact document",
+        "close document",
+    ]

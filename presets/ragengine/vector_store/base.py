@@ -401,6 +401,9 @@ class BaseVectorStore(ABC):
                     llm=self.llm,
                     max_tokens=max_tokens,
                     similarity_threshold=RAG_SIMILARITY_THRESHOLD,
+                    scores_are_distances=self._vector_scores_are_distances(
+                        request.get("index_name")
+                    ),
                 )
             ],
         )
@@ -864,7 +867,7 @@ class BaseVectorStore(ABC):
     def _vector_scores_are_distances(self, index_name: str) -> bool:
         """Whether the index's vector search returns squared L2 distances of
         unit vectors (lower is better) instead of similarities. HybridRetriever
-        converts them to cosine similarities."""
+        and ContextSelectionProcessor use this to rank nodes by relevance."""
         return False
 
     def _create_storage_context_for_load(

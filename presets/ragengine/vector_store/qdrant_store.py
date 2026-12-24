@@ -470,6 +470,26 @@ class QdrantVectorStoreHandler(BaseVectorStore):
             except Exception:
                 pass
 
+    async def delete_index(self, index_name: str):
+        """Delete the index together with its Qdrant collection.
+
+        Every collection is restored as an index on startup, so dropping only the
+        in-memory index would bring the deleted documents back.
+        """
+        if index_name not in self.index_map:
+            raise HTTPException(
+                status_code=404, detail=f"No such index: '{index_name}' exists."
+            )
+
+        collection = self._get_collection_name(index_name)
+        try:
+            await self.aclient.delete_collection(collection_name=collection)
+        except Exception as e:
+            logger.error(f"Error deleting Qdrant collection '{collection}': {e}")
+            raise HTTPException(status_code=500, detail=f"Delete failed: {e}")
+
+        await super().delete_index(index_name)
+
     # --- update ---
 
     async def _list_point_ids(self, collection: str, doc_id: str) -> list[int | str]:

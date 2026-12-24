@@ -31,6 +31,7 @@ from qdrant_client.http.models import (
     Filter,
     FilterSelector,
     MatchValue,
+    PointIdsList,
 )
 
 from ragengine.config import RAG_MAX_TOP_K
@@ -471,8 +472,23 @@ class QdrantVectorStoreHandler(BaseVectorStore):
 
     # --- update ---
 
+    async def _list_point_ids(self, collection: str, doc_id: str) -> list[int | str]:
+        """List the IDs of all points that belong to a document."""
+        point_ids: list[int | str] = []
+        offset = None
+        while True:
+            records, offset = await self.aclient.scroll(
+                collection_name=collection,
+                scroll_filter=self._build_metadata_filter({QDRANT_DOC_ID_KEY: doc_id}),
+                offset=offset,
+                with_payload=False,
+            )
+            point_ids.extend(record.id for record in records)
+            if offset is None:
+                return point_ids
+
     async def update_documents(self, index_name: str, documents: list[Document]):
-        """Update documents in Qdrant: delete old points then re-insert."""
+        """Update documents in Qdrant: insert new points, then delete the old ones."""
         if index_name not in self.index_map:
             raise HTTPException(
                 status_code=404, detail=f"No such index: '{index_name}' exists."
@@ -505,22 +521,14 @@ class QdrantVectorStoreHandler(BaseVectorStore):
 
         try:
             for doc in found_docs:
-                # Delete old points for this doc_id, then re-insert.
+                # Insert first: if embedding or inserting fails, the stored
+                # document must still be there.
+                old_point_ids = await self._list_point_ids(collection, doc.doc_id)
+                await self.add_document_to_index(index_name, doc, doc.doc_id)
                 await self.aclient.delete(
                     collection_name=collection,
-                    points_selector=FilterSelector(
-                        filter=Filter(
-                            must=[
-                                FieldCondition(
-                                    key=QDRANT_DOC_ID_KEY,
-                                    match=MatchValue(value=doc.doc_id),
-                                )
-                            ]
-                        )
-                    ),
+                    points_selector=PointIdsList(points=old_point_ids),
                 )
-                # Insert via VectorStoreIndex so embeddings are computed.
-                await self.add_document_to_index(index_name, doc, doc.doc_id)
                 updated_docs.append(doc)
         except Exception as e:
             logger.error(f"Error updating documents in Qdrant: {e}")

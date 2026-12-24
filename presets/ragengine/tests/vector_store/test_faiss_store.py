@@ -14,12 +14,28 @@
 
 import os
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import pytest
+from fastapi import HTTPException
 
+from ragengine.embedding.base import BaseEmbeddingModel
 from ragengine.models import Document
 from ragengine.tests.vector_store.test_base_store import BaseVectorStoreTest
 from ragengine.vector_store.faiss_store import FaissVectorStoreHandler
+
+
+class UnitEmbedding(BaseEmbeddingModel):
+    """The same unit vector for every text, so no embedding model is needed."""
+
+    def get_embedding_dimension(self) -> int:
+        return 2
+
+    def _get_text_embedding(self, text: str) -> list[float]:
+        return [1.0, 0.0]
+
+    def _get_query_embedding(self, query: str) -> list[float]:
+        return self._get_text_embedding(query)
 
 
 class TestFaissVectorStore(BaseVectorStoreTest):
@@ -71,3 +87,43 @@ class TestFaissVectorStore(BaseVectorStoreTest):
     def expected_query_score(self):
         """Override this in implementation-specific test classes."""
         return 0.5795239210128784
+
+
+@pytest.mark.asyncio
+async def test_update_document_failure_keeps_the_stored_documents():
+    """Documents survive an update whose embedding fails, even when it fails after
+    the first document of the request, and a retry updates all of them."""
+    handler = FaissVectorStoreHandler(UnitEmbedding())
+    old_texts = ["First document", "Second document"]
+    doc_ids = await handler.index_documents(
+        "test_index", [Document(text=text) for text in old_texts]
+    )
+    updates = [
+        Document(doc_id=doc_ids[0], text="First document v2"),
+        Document(doc_id=doc_ids[1], text="Second document v2"),
+    ]
+
+    embed = UnitEmbedding._get_text_embedding
+
+    def fail_on_second_document(self, text):
+        if text.startswith("Second"):
+            raise RuntimeError("boom")
+        return embed(self, text)
+
+    with (
+        patch.object(UnitEmbedding, "_get_text_embedding", fail_on_second_document),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await handler.update_documents("test_index", updates)
+
+    assert exc_info.value.status_code == 500
+    listed = await handler.list_documents_in_index("test_index", limit=10, offset=0)
+    assert {doc.text for doc in listed.documents} == set(old_texts)
+    assert (await handler.retrieve("test_index", "First document"))["count"] == 2
+
+    result = await handler.update_documents("test_index", updates)
+    assert result["updated_documents"] == updates
+    listed = await handler.list_documents_in_index("test_index", limit=10, offset=0)
+    assert {doc.text for doc in listed.documents} == {doc.text for doc in updates}
+    result = await handler.update_documents("test_index", updates)
+    assert result["unchanged_documents"] == updates

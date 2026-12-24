@@ -1,4 +1,7 @@
-name: Publish RAG Service MCR image
+# Legacy: release.yaml now does this in its own run. Kept only because the
+# release pipelines of release-0.12 and release-0.13 dispatch to it; delete it
+# once release-0.13 is out of support.
+name: 'Legacy: Publish RAG Service MCR image'
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +16,6 @@ permissions:
   packages: write
 
 env:
-  GO_VERSION: '1.26.11'
   IMAGE_NAME: 'kaito-rag-service'
 
 jobs:
@@ -25,11 +27,6 @@ jobs:
         - JobId=buildPublishMcrImage-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_number }}-${{ github.run_attempt }}
     environment: publish-mcr
     steps:
-      - name: Set up Go ${{ env.GO_VERSION }}
-        uses: actions/setup-go@v5.5.0
-        with:
-          go-version: ${{ env.GO_VERSION  }}
-
       - name: Set Image tag
         run: |
           ver=${{ github.event.client_payload.tag || github.event.inputs.tag }}
@@ -40,6 +37,11 @@ jobs:
           fetch-depth: 0
           submodules: true
           ref: ${{ github.event.client_payload.tag || github.event.inputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5.5.0
+        with:
+          go-version-file: go.mod
 
       - name: Authenticate to ACR
         run: |

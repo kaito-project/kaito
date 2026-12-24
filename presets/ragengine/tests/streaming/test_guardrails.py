@@ -249,7 +249,8 @@ async def test_all_choices_including_non_text_choices_are_validated(choices):
     "invalid",
     [
         b"data:\xff\n\n",
-        b"data:" + b"x" * DEFAULT_MAX_EVENT_BYTES,
+        # The default ID is the whole value: a 1 MiB log line stalls the CI runner.
+        pytest.param(b"data:" + b"x" * DEFAULT_MAX_EVENT_BYTES, id="oversized-event"),
         b"data: unfinished",
         b"data: unfinished\r",
         b"data: \xe4\xbd",

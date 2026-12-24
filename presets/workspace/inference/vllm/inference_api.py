@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import get_args
 
+import adapter_watcher
 import rate_limit
 import uvloop
 import vllm.entrypoints.launchers.api_server.entry as api_server_entry
@@ -167,7 +168,7 @@ class KAITOArgumentParser(argparse.ArgumentParser):
                 runtime_args.append(f"--{key}")
                 runtime_args.append(str(value))
 
-        if _expected_adapters():
+        if _expected_adapters() and not adapter_watcher.enabled():
             # None marks LoRA sizing the user did not set, so it can be derived
             # from the adapters without overriding explicit CLI or config values.
             saved = {
@@ -180,6 +181,18 @@ class KAITOArgumentParser(argparse.ArgumentParser):
                 self.vllm_parser.set_defaults(**saved)
         else:
             vllm_args = self.vllm_parser.parse_args(runtime_args, **kwargs)
+        if adapter_watcher.enabled():
+            # Applied after the config file's vLLM args so the workload's
+            # max-lora-rank annotation takes precedence over the config file.
+            raw_rank = os.environ.get(MAX_LORA_RANK_ENV, "").strip()
+            if raw_rank:
+                accepted = _accepted_lora_ranks()
+                if not raw_rank.isdigit() or int(raw_rank) not in accepted:
+                    self.error(
+                        f"{MAX_LORA_RANK_ENV}={raw_rank!r} is not a supported LoRA "
+                        f"rank; use one of {', '.join(map(str, accepted))}"
+                    )
+                vllm_args.max_lora_rank = int(raw_rank)
         if vllm_args.gpu_memory_utilization is None:
             # Despite its name, this is also the native CPU memory budget.
             # vLLM 0.25.1's 0.92 default can exceed available RAM; leave OS and
@@ -450,6 +463,23 @@ _LORA_SIZING_ARGS = ("max_loras", "max_lora_rank")
 
 # Comma-separated adapter names declared on the workspace, set by the operator.
 EXPECTED_ADAPTERS_ENV = "KAITO_EXPECTED_ADAPTERS"
+# LoRA rank ceiling from the workload's kaito.sh/max-lora-rank annotation.
+MAX_LORA_RANK_ENV = "KAITO_MAX_LORA_RANK"
+
+
+def configure_dynamic_lora(args: argparse.Namespace) -> None:
+    """Prepare vLLM for adapters loaded at runtime by adapter_watcher.
+
+    The runtime load/unload API is restricted to loopback by lora_admin.
+    """
+    os.environ["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] = "True"
+    args.enable_lora = True
+    if args.lora_modules:
+        logger.error(
+            "Ignoring lora-modules: adapters are loaded from the workload's "
+            "adapter list"
+        )
+        args.lora_modules = None
 
 
 class LoRAAdapterError(Exception):
@@ -712,6 +742,9 @@ def configure_middlewares(args: argparse.Namespace) -> None:
     else:
         args.middleware.append("rate_limit.RateLimitMiddleware")
 
+    if adapter_watcher.enabled():
+        args.middleware.append("lora_admin.LoRAAdminMiddleware")
+
 
 def _wrap_build_and_serve(hook):
     """Chain a pre-serve hook onto api_server_entry.build_and_serve.
@@ -737,7 +770,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # set LoRA adapters
-    configure_lora_adapters_or_exit(args)
+    if adapter_watcher.enabled():
+        configure_dynamic_lora(args)
+    else:
+        configure_lora_adapters_or_exit(args)
 
     configure_kv_transfer_and_lmcache(args)
 
@@ -839,6 +875,18 @@ if __name__ == "__main__":
             logger.warning("Failed to publish resolved tokenizer", exc_info=True)
 
     _wrap_build_and_serve(_publish_resolved_tokenizer)
+
+    if adapter_watcher.enabled():
+        # Start once the engine is built, so the resolved max-lora-rank is known.
+        def _start_adapter_watcher(engine_client):
+            adapter_watcher.start(
+                args.port,
+                engine_client.vllm_config.lora_config.max_lora_rank,
+                args.kaito_adapters_dir,
+            )
+
+        _wrap_build_and_serve(_start_adapter_watcher)
+
     configure_middlewares(args)
 
     model_asset_prefetch.prefetch_model_assets(args)

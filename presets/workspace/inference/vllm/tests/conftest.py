@@ -131,3 +131,10 @@ else:
     # Load the real modules inference_api needs before any test is collected.
     import vllm.config.lora  # noqa: F401
     import vllm.lora.peft_helper  # noqa: F401
+
+# The Foundry adapter source imports azure-identity, which CI's lightweight
+# environment may not install; tests replace the credential anyway.
+try:
+    import azure.identity  # noqa: F401
+except ImportError:
+    _install_mock_tree("azure", ["identity"])

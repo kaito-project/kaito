@@ -468,3 +468,93 @@ def test_valid_adapters_write_no_termination_message(parse, tmp_path, terminatio
     )
 
     assert not termination_log.exists()
+
+
+# Dynamic adapters (KAITO_LORA_ADAPTERS=true): adapters are loaded at runtime by
+# adapter_watcher instead of being registered at startup.
+
+
+@pytest.fixture
+def dynamic(monkeypatch):
+    monkeypatch.setenv("KAITO_LORA_ADAPTERS", "true")
+    monkeypatch.delenv(inference_api.MAX_LORA_RANK_ENV, raising=False)
+    monkeypatch.delenv("VLLM_ALLOW_RUNTIME_LORA_UPDATING", raising=False)
+
+
+@pytest.mark.parametrize(
+    "annotation, config, expected",
+    [
+        (None, None, 16),
+        (None, "32", 32),
+        ("64", None, 64),
+        ("64", "32", 64),
+    ],
+)
+def test_dynamic_max_lora_rank_precedence(
+    parse, tmp_path, monkeypatch, dynamic, annotation, config, expected
+):
+    if annotation is not None:
+        monkeypatch.setenv(inference_api.MAX_LORA_RANK_ENV, annotation)
+    argv = [_config_file(tmp_path, f"  max-lora-rank: {config}\n")] if config else []
+
+    args = parse(argv)
+
+    assert args.max_lora_rank == expected
+
+
+@pytest.mark.parametrize("value", ["big", "17", "-8"])
+def test_dynamic_rejects_an_unsupported_rank(parse, monkeypatch, dynamic, value):
+    monkeypatch.setenv(inference_api.MAX_LORA_RANK_ENV, value)
+
+    with pytest.raises(SystemExit):
+        parse([])
+
+
+def test_rank_env_is_ignored_without_dynamic_adapters(parse, monkeypatch):
+    monkeypatch.delenv("KAITO_LORA_ADAPTERS", raising=False)
+    monkeypatch.setenv(inference_api.MAX_LORA_RANK_ENV, "64")
+
+    assert parse([]).max_lora_rank == 16
+
+
+def test_dynamic_mode_skips_declared_adapter_sizing(parse, tmp_path, dynamic):
+    args = parse(_argv(tmp_path), adapters=["sql"])
+
+    # Startup sizing from declared adapters is not applied: defaults stay set.
+    assert args.max_loras == 1
+    assert args.max_lora_rank == 16
+
+
+def test_configure_dynamic_lora(dynamic):
+    args = argparse.Namespace(enable_lora=False, lora_modules=["x=/p"])
+
+    inference_api.configure_dynamic_lora(args)
+
+    assert args.enable_lora is True
+    assert args.lora_modules is None
+    assert inference_api.os.environ["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] == "True"
+
+
+def test_dynamic_mode_registers_the_lora_admin_middleware(dynamic):
+    args = argparse.Namespace(
+        middleware=None,
+        kaito_disable_benchmark_control=True,
+        kaito_disable_rate_limit=True,
+    )
+
+    inference_api.configure_middlewares(args)
+
+    assert args.middleware == ["lora_admin.LoRAAdminMiddleware"]
+
+
+def test_lora_admin_middleware_is_absent_by_default(monkeypatch):
+    monkeypatch.delenv("KAITO_LORA_ADAPTERS", raising=False)
+    args = argparse.Namespace(
+        middleware=None,
+        kaito_disable_benchmark_control=True,
+        kaito_disable_rate_limit=True,
+    )
+
+    inference_api.configure_middlewares(args)
+
+    assert args.middleware == []

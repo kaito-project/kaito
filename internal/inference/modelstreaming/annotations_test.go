@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/kaito-project/kaito/api/v1beta1"
 )
@@ -25,7 +26,7 @@ import (
 // activates the SAS path). The blob-derived values are resolved at runtime, so they are not here.
 func coreShape() map[string]string {
 	return map[string]string{
-		v1beta1.AnnotationStreamDatarefsURL:      "https://x/models/m/versions/1",
+		v1beta1.AnnotationStreamDatarefsURL:      "https://a.services.ai.azure.com/api/projects/p/models/m/versions/1?api-version=2025-11-15-preview",
 		v1beta1.AnnotationStreamIdentityClientID: "00000000-0000-0000-0000-000000000000",
 		v1beta1.AnnotationStreamSourceType:       v1beta1.StreamSourceTypeBYO,
 	}
@@ -72,7 +73,46 @@ func TestValidateStaticModelMirrorAnnotations(t *testing.T) {
 	// public is a valid source type too.
 	pub := withStatic(coreShape())
 	pub[v1beta1.AnnotationStreamSourceType] = v1beta1.StreamSourceTypePublic
+	pub[v1beta1.AnnotationStreamDatarefsURL] = publicDatarefsURL
 	assert.NoError(t, ValidateStaticModelMirrorAnnotations(pub))
+}
+
+const publicDatarefsURL = "https://cert-EastUS.experiments.azureml.net/mferp/managementfrontend/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.MachineLearningServices/registries/azureml/datarefs/m/versions/1?api-version=2021-10-01-dataplanepreview"
+
+func TestValidateStaticModelMirrorAnnotations_DatarefsURL(t *testing.T) {
+	cases := []struct {
+		name       string
+		sourceType string
+		url        string
+		wantErr    bool
+	}{
+		{"public registry host", v1beta1.StreamSourceTypePublic, publicDatarefsURL, false},
+		{"byo foundry host", v1beta1.StreamSourceTypeBYO, "https://a.services.ai.azure.com/api/projects/p/models/m/versions/1", false},
+		{"plain http", v1beta1.StreamSourceTypePublic, "http://cert-eastus.experiments.azureml.net/datarefs/m/versions/1", true},
+		{"no scheme", v1beta1.StreamSourceTypeBYO, "a.services.ai.azure.com/api/projects/p/models/m/versions/1", true},
+		{"userinfo", v1beta1.StreamSourceTypeBYO, "https://evil.example@a.services.ai.azure.com/api/projects/p/models/m/versions/1", true},
+		{"external host", v1beta1.StreamSourceTypePublic, "https://collector.example/datarefs/m/versions/1", true},
+		{"lookalike suffix", v1beta1.StreamSourceTypePublic, "https://evilexperiments.azureml.net/datarefs/m/versions/1", true},
+		{"allowed host as subdomain of attacker", v1beta1.StreamSourceTypeBYO, "https://a.services.ai.azure.com.evil.example/models/m/versions/1", true},
+		{"bare suffix domain", v1beta1.StreamSourceTypeBYO, "https://services.ai.azure.com/models/m/versions/1", true},
+		{"public url with byo host", v1beta1.StreamSourceTypePublic, "https://a.services.ai.azure.com/datarefs/m/versions/1", true},
+		{"byo url with public host", v1beta1.StreamSourceTypeBYO, publicDatarefsURL, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ann := coreShape()
+			ann[v1beta1.AnnotationStaticModelMirror] = "true"
+			ann[v1beta1.AnnotationStreamSourceType] = tc.sourceType
+			ann[v1beta1.AnnotationStreamDatarefsURL] = tc.url
+			err := ValidateStaticModelMirrorAnnotations(ann)
+			if !tc.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), v1beta1.AnnotationStreamDatarefsURL)
+		})
+	}
 }
 
 func TestStaticModelMirrorEnabled(t *testing.T) {

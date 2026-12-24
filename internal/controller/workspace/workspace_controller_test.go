@@ -1297,7 +1297,7 @@ func TestEnsureModelMirror_StaticCreatedInWorkspaceNamespace(t *testing.T) {
 			Namespace: "other-ns",
 			Annotations: map[string]string{
 				v1beta1.AnnotationStaticModelMirror:      "true",
-				v1beta1.AnnotationStreamDatarefsURL:      "https://example.blob.core.windows.net/models",
+				v1beta1.AnnotationStreamDatarefsURL:      "https://cert-eastus.experiments.azureml.net/mferp/managementfrontend/registries/azureml/datarefs/m/versions/1",
 				v1beta1.AnnotationStreamIdentityClientID: "00000000-0000-0000-0000-000000000000",
 				v1beta1.AnnotationStreamSourceType:       "public",
 			},

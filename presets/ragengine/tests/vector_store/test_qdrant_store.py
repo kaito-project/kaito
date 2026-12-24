@@ -12,6 +12,7 @@
 # limitations under the License.
 
 
+import asyncio
 import json
 import os
 import time
@@ -460,6 +461,36 @@ async def test_retrieve_failure_restores_fusion_fn():
 
     assert exc_info.value.status_code == 500
     assert index.vector_store._hybrid_fusion_fn == original_fusion_fn
+
+
+@pytest.mark.asyncio
+async def test_concurrent_retrieves_report_their_own_scores():
+    """Requests that run side by side each get the dense and sparse scores of
+    their own query."""
+    handler = QdrantVectorStoreHandler(MockEmbedding(embed_dim=8))
+    await handler.index_documents(
+        "test_index",
+        [Document(text="apple apple apple"), Document(text="banana bread recipe")],
+    )
+    queries = ["apple", "banana", "bread recipe"]
+    expected = [await handler.retrieve("test_index", query) for query in queries]
+    assert expected[0]["results"] != expected[1]["results"]
+
+    query_batch_points = handler.aclient.query_batch_points
+    all_started = asyncio.Barrier(len(queries))
+
+    async def wait_for_the_other_requests(*args, **kwargs):
+        await all_started.wait()
+        return await query_batch_points(*args, **kwargs)
+
+    with patch.object(
+        handler.aclient, "query_batch_points", side_effect=wait_for_the_other_requests
+    ):
+        results = await asyncio.gather(
+            *(handler.retrieve("test_index", query) for query in queries)
+        )
+
+    assert results == expected
 
 
 @pytest.mark.asyncio

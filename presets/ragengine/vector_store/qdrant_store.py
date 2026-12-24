@@ -19,12 +19,15 @@ Ref: https://developers.llamaindex.ai/python/framework/integrations/vector_store
 import json
 import logging
 import time
+from contextvars import ContextVar
 from typing import Any
 
 from fastapi import HTTPException
 from llama_index.core import Document as LlamaDocument
 from llama_index.core import StorageContext, VectorStoreIndex
+from llama_index.core.vector_stores.types import VectorStoreQueryResult
 from llama_index.vector_stores.qdrant import QdrantVectorStore
+from llama_index.vector_stores.qdrant.utils import relative_score_fusion
 from qdrant_client import AsyncQdrantClient, QdrantClient
 from qdrant_client.http.models import (
     FieldCondition,
@@ -48,6 +51,25 @@ QDRANT_DOC_ID_KEY = "doc_id"
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# One vector store serves every request, so the pre-fusion results are handed to
+# the request that ran the query through this context variable.
+_captured_results: ContextVar[dict[str, VectorStoreQueryResult] | None] = ContextVar(
+    "captured_hybrid_results", default=None
+)
+
+
+def _capturing_fusion(
+    dense_result: VectorStoreQueryResult,
+    sparse_result: VectorStoreQueryResult,
+    **kwargs: Any,
+) -> VectorStoreQueryResult:
+    """Fuse dense and sparse results, keeping both for the current request."""
+    captured = _captured_results.get()
+    if captured is not None:
+        captured["dense"] = dense_result
+        captured["sparse"] = sparse_result
+    return relative_score_fusion(dense_result, sparse_result, **kwargs)
 
 
 class QdrantVectorStoreHandler(BaseVectorStore):
@@ -82,6 +104,7 @@ class QdrantVectorStoreHandler(BaseVectorStore):
             collection_name=collection_name,
             enable_hybrid=True,
             fastembed_sparse_model="Qdrant/bm25",
+            hybrid_fusion_fn=_capturing_fusion,
         )
 
     def _restore_indexes_from_qdrant(self):
@@ -120,6 +143,12 @@ class QdrantVectorStoreHandler(BaseVectorStore):
         vector_store = self._build_vector_store(index_name)
         return StorageContext.from_defaults(persist_dir=path, vector_store=vector_store)
 
+    @staticmethod
+    def _scores_by_node_id(result: VectorStoreQueryResult | None) -> dict[str, float]:
+        if result is None or not result.ids:
+            return {}
+        return dict(zip(result.ids, result.similarities))
+
     async def retrieve(
         self,
         index_name: str,
@@ -129,8 +158,8 @@ class QdrantVectorStoreHandler(BaseVectorStore):
     ):
         """Hybrid retrieve with dense/sparse score breakdown.
 
-        Intercepts the _hybrid_fusion_fn to capture individual dense and sparse
-        scores before RSF fusion, then includes them in the response.
+        Captures the individual dense and sparse scores before RSF fusion (see
+        _capturing_fusion), then includes them in the response.
         """
         if index_name not in self.index_map:
             raise HTTPException(
@@ -147,52 +176,25 @@ class QdrantVectorStoreHandler(BaseVectorStore):
 
             top_k = min(max_node_count, RAG_MAX_TOP_K)
 
-            # Intercept _hybrid_fusion_fn to capture dense/sparse results
-            # before RSF fusion, without extra queries.
-            vector_store = self.index_map[index_name].vector_store
-            original_fusion_fn = vector_store._hybrid_fusion_fn
-            _captured_dense = None
-            _captured_sparse = None
+            retriever = self.index_map[index_name].as_retriever(
+                similarity_top_k=top_k,
+                vector_store_query_mode="hybrid",
+                vector_store_kwargs={
+                    "qdrant_filters": self._build_metadata_filter(metadata_filter)
+                },
+            )
 
-            def _instrumented_fusion(dense_result, sparse_result, **kwargs):
-                nonlocal _captured_dense, _captured_sparse
-                _captured_dense = dense_result
-                _captured_sparse = sparse_result
-                return original_fusion_fn(dense_result, sparse_result, **kwargs)
-
-            # Build the filter before swapping in the instrumented fusion
-            # function, so a filter value that Qdrant rejects fails the
-            # request without touching the shared vector store.
-            qdrant_filter = self._build_metadata_filter(metadata_filter)
-
-            vector_store._hybrid_fusion_fn = _instrumented_fusion
+            captured: dict[str, VectorStoreQueryResult] = {}
+            token = _captured_results.set(captured)
             try:
-                retriever = self.index_map[index_name].as_retriever(
-                    similarity_top_k=top_k,
-                    vector_store_query_mode="hybrid",
-                    vector_store_kwargs={"qdrant_filters": qdrant_filter},
-                )
-
                 start_time = time.time()
                 source_nodes = await retriever.aretrieve(query)
                 elapsed = time.time() - start_time
             finally:
-                # Restore original fusion function
-                vector_store._hybrid_fusion_fn = original_fusion_fn
+                _captured_results.reset(token)
 
-            # Build dense/sparse score lookup tables from captured results
-            dense_scores: dict[str, float] = {}
-            sparse_scores: dict[str, float] = {}
-            if _captured_dense and _captured_dense.ids:
-                for nid, score in zip(
-                    _captured_dense.ids, _captured_dense.similarities
-                ):
-                    dense_scores[nid] = score
-            if _captured_sparse and _captured_sparse.ids:
-                for nid, score in zip(
-                    _captured_sparse.ids, _captured_sparse.similarities
-                ):
-                    sparse_scores[nid] = score
+            dense_scores = self._scores_by_node_id(captured.get("dense"))
+            sparse_scores = self._scores_by_node_id(captured.get("sparse"))
 
             logger.info(
                 f"Hybrid retrieve for '{index_name}' completed in {elapsed:.3f}s, "

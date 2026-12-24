@@ -455,7 +455,7 @@ func (r *ResourceSpec) validateCreateWithInference(ctx context.Context, inferenc
 
 func (r *ResourceSpec) validateUpdate(old *ResourceSpec) (errs *apis.FieldError) {
 	// We disable changing node count for now.
-	if r.Count != nil && old.Count != nil && *r.Count != *old.Count {
+	if !reflect.DeepEqual(r.Count, old.Count) {
 		errs = errs.Also(apis.ErrGeneric("field is immutable", "count"))
 	}
 	if r.InstanceType != old.InstanceType {

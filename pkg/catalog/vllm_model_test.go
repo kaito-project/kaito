@@ -123,15 +123,17 @@ func TestVLLMCompatibleModel_GetInferenceParameters(t *testing.T) {
 		{
 			name: "MLA model surfaces AttnType at the PresetParam level",
 			model: model.Metadata{
-				Name:          "mla-model",
-				Version:       "https://huggingface.co/test/model",
-				ModelFileSize: "2Gi",
-				AttnType:      "MLA",
+				Name:             "mla-model",
+				Version:          "https://huggingface.co/test/model",
+				ModelFileSize:    "2Gi",
+				AttnType:         "MLA",
+				NumKeyValueHeads: 1,
 			},
 			expectedName:  "mla-model",
 			expectedDType: "bfloat16",
 			checkParams: func(t *testing.T, params *model.PresetParam) {
 				assert.Equal(t, "MLA", params.AttnType)
+				assert.Equal(t, 1, params.NumKeyValueHeads)
 			},
 		},
 		{

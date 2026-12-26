@@ -12,6 +12,7 @@
 # limitations under the License.
 
 
+import asyncio
 import os
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -127,3 +128,41 @@ async def test_update_document_failure_keeps_the_stored_documents():
     assert {doc.text for doc in listed.documents} == {doc.text for doc in updates}
     result = await handler.update_documents("test_index", updates)
     assert result["unchanged_documents"] == updates
+
+
+@pytest.mark.asyncio
+async def test_requests_that_create_the_same_index_keep_all_documents():
+    """Requests that find the index missing at the same time all end up in it."""
+    handler = FaissVectorStoreHandler(UnitEmbedding())
+    texts = [f"Document {i}" for i in range(4)]
+
+    doc_ids = await asyncio.gather(
+        *(
+            handler.index_documents("test_index", [Document(text=text)])
+            for text in texts
+        )
+    )
+
+    listed = await handler.list_documents_in_index("test_index", limit=10, offset=0)
+    assert sorted(doc.text for doc in listed.documents) == texts
+    assert {doc.doc_id for doc in listed.documents} == {ids[0] for ids in doc_ids}
+
+
+@pytest.mark.asyncio
+async def test_index_documents_during_load_keeps_the_loaded_documents(tmp_path):
+    """Documents sent while the index is still loading are added to it."""
+    handler = FaissVectorStoreHandler(UnitEmbedding())
+    await handler.index_documents("test_index", [Document(text="Saved document")])
+    await handler.persist("test_index", str(tmp_path))
+    await handler.delete_index("test_index")
+
+    await asyncio.gather(
+        handler.load("test_index", str(tmp_path), overwrite=False),
+        handler.index_documents("test_index", [Document(text="New document")]),
+    )
+
+    listed = await handler.list_documents_in_index("test_index", limit=10, offset=0)
+    assert sorted(doc.text for doc in listed.documents) == [
+        "New document",
+        "Saved document",
+    ]

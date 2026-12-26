@@ -266,6 +266,7 @@ func (m *vLLMCompatibleModel) GetInferenceParameters() *model.PresetParam {
 		QuantMethod:             m.model.QuantMethod,
 		QuantBits:               m.model.QuantBits,
 		AttnType:                m.model.AttnType,
+		NumKeyValueHeads:        m.model.NumKeyValueHeads,
 		MambaStateBytesPerSeq:   m.model.MambaStateBytesPerSeq,
 		MambaStateBytesPerLayer: m.model.MambaStateBytesPerLayer,
 		NumFullAttnLayers:       m.model.NumFullAttnLayers,

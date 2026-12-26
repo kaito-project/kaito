@@ -33,6 +33,7 @@ import (
 	"github.com/kaito-project/kaito/pkg/consts"
 	"github.com/kaito-project/kaito/pkg/estimator"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
+	"github.com/kaito-project/kaito/pkg/sku"
 )
 
 func init() {
@@ -758,4 +759,51 @@ func TestNodeEstimator_EstimateNodeCount_RealCatalogModels_A10(t *testing.T) {
 		{"Qwen3.6-35B-A3B-FP8/1xA10", "Qwen/Qwen3.6-35B-A3B-FP8", a10_1GPU, 3},          // 34.90Gi
 		{"Qwen3.6-35B-A3B-FP8/2xA10", "Qwen/Qwen3.6-35B-A3B-FP8", a10_2GPU, 2},          // 34.90Gi, can't launch on 1 2xA10 node
 	})
+}
+
+type kvShapeModel struct{ params *pkgmodel.PresetParam }
+
+func (m kvShapeModel) GetInferenceParameters() *pkgmodel.PresetParam { return m.params }
+func (m kvShapeModel) GetTuningParameters() *pkgmodel.PresetParam    { return nil }
+func (m kvShapeModel) SupportDistributedInference() bool             { return true }
+func (m kvShapeModel) SupportTuning() bool                           { return false }
+
+// TestComputeNodeCountForGPUConfig_KVCacheSharding sizes the context-length KV
+// cache the way vLLM lays it out: split across pipeline-parallel nodes, and kept
+// whole on each TP rank for MLA or when there are fewer KV heads than GPUs.
+func TestComputeNodeCountForGPUConfig_KVCacheSharding(t *testing.T) {
+	const maxModelLen = 131072
+	for _, tc := range []struct {
+		name          string
+		weights       string
+		bytesPerToken int // x maxModelLen: 327680 -> 40 GiB, 163840 -> 20 GiB
+		kvHeads       int
+		gpuCount      int
+		want          int32
+	}{
+		// 6 GPUs hold 51 GiB of weights + 6.7 GiB of KV each; 4 nodes before the
+		// KV cache was split across nodes.
+		{"GQA KV splits across pipeline stages", "300Gi", 327680, 8, 2, 3},
+		// The 20 GiB latent cache is replicated on both TP ranks, so one node
+		// would need 76 GiB per GPU.
+		{"MLA KV replicates across TP ranks", "100Gi", 163840, 1, 2, 2},
+		// 2 KV heads on 8 GPUs leave one head, half the cache, on every rank.
+		{"fewer KV heads than GPUs", "450Gi", 327680, 2, 8, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := kvShapeModel{params: &pkgmodel.PresetParam{
+				Metadata:                pkgmodel.Metadata{NumKeyValueHeads: tc.kvHeads},
+				TotalSafeTensorFileSize: tc.weights,
+				BytesPerToken:           tc.bytesPerToken,
+			}}
+			gpuConfig := &sku.GPUConfig{
+				GPUCount: tc.gpuCount,
+				GPUMem:   *resource.NewQuantity(int64(tc.gpuCount)*80*sku.GiB, resource.BinarySI),
+				GPUModel: "NVIDIA H100",
+			}
+			got, err := ComputeNodeCountForGPUConfig(model, gpuConfig, maxModelLen, 0, "", "kv-sharding")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

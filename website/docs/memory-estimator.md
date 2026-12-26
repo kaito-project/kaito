@@ -77,6 +77,7 @@ When the model is distributed across multiple GPUs, each GPU holds only a fracti
 - **Tensor parallelism (within a node):** the attention heads are partitioned across the GPUs, so each of the `N` GPUs stores the KV cache for only its assigned heads — `1/N` of the per-token cost.
 - **Pipeline parallelism (across nodes):** the transformer *layers* are split across the pipeline stages (one per node), so each GPU holds the KV cache for only its share of the layers — an additional `1/nodes` factor.
 - **Multi-head Latent Attention (MLA):** models such as DeepSeek and Kimi compress the KV cache into a single shared latent vector per token. This latent cache is **replicated on every tensor-parallel rank** rather than partitioned, so it is *not* divided by the tensor-parallel size (pipeline parallelism still splits it by layer across nodes).
+- **Fewer KV heads than GPUs:** vLLM keeps at least one KV head on every tensor-parallel rank. A model with 2 KV heads on 8 GPUs therefore stores half of the per-token cost on each GPU, not `1/8`.
 
 KAITO folds these into a single **adjusted bytes per token** that mirrors how the model weights are distributed.
 
@@ -119,9 +120,9 @@ The estimator runs at Workspace creation time, before any GPU nodes are provisio
 The logic, in plain terms:
 
 1. **Per-GPU usable memory** = physical VRAM × utilization factor
-2. **Fixed per-GPU reserve** = base runtime overhead + KV cache per GPU (= `contextLength × BytesPerToken / totalGPUs`)
-3. **Per-GPU memory left for weights** = (usable memory − fixed reserve) ÷ (1 + weightOverheadFactor). The weight-scaled part of the runtime overhead (activations, CUDA graphs) is proportional to the weight that lands on each GPU, so it folds into a `(1 + factor)` divisor rather than a fixed subtraction — this keeps the solve non-circular when the GPU count is still unknown.
-4. **Minimum GPUs needed** = model weight size ÷ per-GPU memory left for weights (rounded up)
+2. **Per-GPU memory for the sharded footprint** = usable memory − base runtime overhead
+3. **Sharded footprint** = model weights × (1 + weightOverheadFactor) + KV cache for one node's GPUs (= `contextLength × BytesPerToken`, adjusted for MLA and for fewer KV heads than GPUs as described above). The weight-scaled part of the runtime overhead (activations, CUDA graphs) is proportional to the weight that lands on each GPU, so it scales the weights rather than being a fixed subtraction. Both weights and KV cache are split across nodes by pipeline parallelism, which keeps the solve non-circular when the GPU count is still unknown.
+4. **Minimum GPUs needed** = sharded footprint ÷ per-GPU memory for it (rounded up)
 5. **Minimum nodes** = minimum GPUs ÷ GPUs per node (rounded up)
 
 ## How the Context Size Is Determined

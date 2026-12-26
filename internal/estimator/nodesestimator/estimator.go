@@ -154,41 +154,42 @@ func ComputeNodeCountForGPUConfig(m pkgmodel.Model, gpuConfig *sku.GPUConfig, ma
 		}
 		availGPUMem := gpuMemPerGPU * utilization
 
-		// Overhead: a fixed base plus the KV cache for the
-		// context length, plus a term that scales with the per-GPU model weight
-		// share (OverheadWeightFactor). For the tensor-parallel (sharded)
-		// case the weight-scaled term folds into the (1 + OverheadWeightFactor)
-		// divisor below, keeping the solve non-circular.
+		// Overhead: a fixed per-GPU base plus a term that scales with the per-GPU
+		// model weight share (OverheadWeightFactor). The weight-scaled term folds
+		// into the (1 + OverheadWeightFactor) factor below, keeping the solve
+		// non-circular.
 		baseOverheadGiBForGPU := estimator.ResolveBaseOverheadGiB(gpuConfig.GPUModel)
 		baseOverhead := baseOverheadGiBForGPU * float64(sku.GiB)
-		kvCache := float64(maxModelLen*inferParams.BytesPerToken) / float64(gpuConfig.GPUCount)
-		fixedReserve := baseOverhead + kvCache
 
-		if availGPUMem <= fixedReserve {
-			return 0, fmt.Errorf("GPU memory %.0f bytes is too small, needs at least %.1f GB overhead (base: %.1fGB + KV Cache: %.1f GB)",
-				gpuMemPerGPU, fixedReserve/float64(sku.GiB), baseOverheadGiBForGPU, kvCache/float64(sku.GiB))
+		if availGPUMem <= baseOverhead {
+			return 0, fmt.Errorf("GPU memory %.0f bytes is too small, needs at least %.1f GB base overhead",
+				gpuMemPerGPU, baseOverheadGiBForGPU)
 		}
-
-		// Per-GPU memory available for model weights. The weight-scaled overhead
-		// (OverheadWeightFactor x per-GPU weight) folds into the (1 + factor) divisor.
-		availMemPerGPU := (availGPUMem - fixedReserve) / (1 + estimator.OverheadWeightFactor)
 
 		// Hybrid Mamba/Attention models (e.g. NemotronH) allocate a per-sequence
 		// Mamba-2 state cache in addition to the attention KV cache. Like weights it
 		// shards across TP ranks, so fold the reservation for a reference serving
 		// concurrency into the total sharded footprint. Zero for pure-attention models.
 		mambaState := float64(inferParams.MambaStateBytesPerSeq * mambaStateReferenceConcurrency)
-		minGPUs := int((modelSize+mambaState)/availMemPerGPU) + 1
+
+		// The KV cache for one context-length sequence is split across nodes by
+		// pipeline parallelism, like weights, so it joins the sharded footprint.
+		// kvPerNode is its size summed over one node's TP ranks.
+		kvPerRank := kvCacheBytesPerRank(inferParams, maxModelLen, gpuConfig.GPUCount)
+		kvPerNode := kvPerRank * float64(gpuConfig.GPUCount)
+
+		shardedFootprint := (1+estimator.OverheadWeightFactor)*(modelSize+mambaState) + kvPerNode
+		minGPUs := int(shardedFootprint/(availGPUMem-baseOverhead)) + 1
 		nodeCountPerReplica = (minGPUs + gpuConfig.GPUCount - 1) / gpuConfig.GPUCount
 
-		klog.Infof("modelSize(%.0f), mambaState(%.0f), gpuMemPerGPU(%.0f), availGPUMem(%.0f), fixedReserve(%.0f), availMemPerGPU(%.0f), minGPUs(%d) => nodeCountPerReplica(%d) for workspace %s",
-			modelSize, mambaState, gpuMemPerGPU, availGPUMem, fixedReserve, availMemPerGPU, minGPUs, nodeCountPerReplica, wsName)
+		klog.Infof("modelSize(%.0f), mambaState(%.0f), kvPerRank(%.0f), gpuMemPerGPU(%.0f), availGPUMem(%.0f), baseOverhead(%.0f), shardedFootprint(%.0f), minGPUs(%d) => nodeCountPerReplica(%d) for workspace %s",
+			modelSize, mambaState, kvPerRank, gpuMemPerGPU, availGPUMem, baseOverhead, shardedFootprint, minGPUs, nodeCountPerReplica, wsName)
 
 		// MIG partitions are a single, non-shardable device: the model plus its
 		// runtime overhead must fit one slice. Report the slice-specific shortfall
 		// instead of scaling to multiple GPUs/nodes.
 		if gpuConfig.IsMIG && nodeCountPerReplica > 1 {
-			overhead := fixedReserve + estimator.OverheadWeightFactor*modelSize
+			overhead := baseOverhead + kvPerRank + estimator.OverheadWeightFactor*modelSize
 			sliceGiB := gpuMemPerGPU / float64(sku.GiB)
 			return 0, fmt.Errorf("model needs %.1fGB (weights %.1fGB + overhead %.1fGB) but MIG profile %s only provides %.0fGB (%.1fGB available after vLLM gpu-memory-utilization)",
 				(modelSize+overhead)/float64(sku.GiB),
@@ -205,4 +206,18 @@ func ComputeNodeCountForGPUConfig(m pkgmodel.Model, gpuConfig *sku.GPUConfig, ma
 
 	klog.Infof("[NodeEstimator] Final result: nodeCountPerReplica=%d for workspace %s", nodeCountPerReplica, wsName)
 	return int32(nodeCountPerReplica), nil
+}
+
+// kvCacheBytesPerRank returns the attention KV cache one maxModelLen sequence
+// takes on a single TP rank of a node with tp GPUs. vLLM shards KV heads across
+// TP ranks but keeps at least one head on each rank, so MLA (one replicated
+// latent head) and models with fewer KV heads than GPUs hold more than 1/tp of
+// the cache per GPU. Without a known head count it assumes even sharding.
+func kvCacheBytesPerRank(params *pkgmodel.PresetParam, maxModelLen, tp int) float64 {
+	total := float64(maxModelLen) * float64(params.BytesPerToken)
+	if params.NumKeyValueHeads <= 0 {
+		return total / float64(tp)
+	}
+	headsPerRank := max(1, params.NumKeyValueHeads/tp)
+	return total * float64(headsPerRank) / float64(params.NumKeyValueHeads)
 }

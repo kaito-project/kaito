@@ -458,6 +458,11 @@ class BaseVectorStore(ABC):
                     f"(prompt: {usage['prompt_tokens']}, completion: {usage['completion_tokens']})"
                 )
 
+            # The response type rejects values like vLLM's "abort", so they become "stop"
+            finish_reason = captured.get("finish_reason")
+            if finish_reason not in ("length", "content_filter"):
+                finish_reason = "stop"
+
             return ChatCompletionResponse(
                 id=uuid.uuid4().hex,
                 object="chat.completion",
@@ -469,7 +474,7 @@ class BaseVectorStore(ABC):
                             "role": "assistant",
                             "content": chat_result.response,
                         },
-                        "finish_reason": "stop",
+                        "finish_reason": finish_reason,
                         "index": 0,
                     }
                 ],

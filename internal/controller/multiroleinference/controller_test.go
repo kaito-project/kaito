@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/yaml"
 
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
@@ -108,4 +109,39 @@ func TestReconcileInferenceSetClearsAnnotationsWhenMRIAnnotationsRemoved(t *test
 	got := &kaitov1beta1.InferenceSet{}
 	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Name: "mri-test-prefill", Namespace: "default"}, got))
 	assert.Nil(t, got.Spec.Template.Annotations)
+}
+
+// Both profiles choose a pod, so both must see which pod has the prompt cached.
+func TestDefaultPDPluginsConfigScoresPrefixCache(t *testing.T) {
+	var cfg struct {
+		Plugins []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"plugins"`
+		SchedulingProfiles []struct {
+			Name    string `json:"name"`
+			Plugins []struct {
+				PluginRef string `json:"pluginRef"`
+				Weight    int    `json:"weight"`
+			} `json:"plugins"`
+		} `json:"schedulingProfiles"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(defaultPDPluginsConfig()), &cfg))
+
+	declared := map[string]bool{}
+	for _, p := range cfg.Plugins {
+		if p.Name == "" {
+			p.Name = p.Type
+		}
+		declared[p.Name] = true
+	}
+	require.Len(t, cfg.SchedulingProfiles, 2)
+	for _, profile := range cfg.SchedulingProfiles {
+		weights := map[string]int{}
+		for _, p := range profile.Plugins {
+			assert.True(t, declared[p.PluginRef], "%s refers to %s, which is not declared", profile.Name, p.PluginRef)
+			weights[p.PluginRef] = p.Weight
+		}
+		assert.Positive(t, weights["prefix-cache-scorer"], "%s does not score the prefix cache", profile.Name)
+	}
 }

@@ -35,6 +35,7 @@ import (
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
 	"github.com/kaito-project/kaito/internal/featuregates"
 	"github.com/kaito-project/kaito/internal/image"
+	"github.com/kaito-project/kaito/internal/inferencepool"
 	"github.com/kaito-project/kaito/internal/manifests/builder"
 	pkgmodel "github.com/kaito-project/kaito/pkg/model"
 )
@@ -51,23 +52,6 @@ const (
 	// that mark spot instances.
 	SpotInstanceKey   = "kubernetes.azure.com/scalesetpriority"
 	SpotInstanceValue = "spot"
-
-	// InferencePoolChartURL is the OCI registry URL for the llm-d router gateway chart.
-	// Migrated from GWIE inferencepool chart to llm-d-router-gateway which provides
-	// the same InferencePool deployment with advanced routing capabilities.
-	InferencePoolChartURL = "oci://ghcr.io/llm-d/charts/llm-d-router-gateway"
-
-	// InferencePoolChartVersion is the tag/version of the llm-d-router-gateway chart to deploy.
-	InferencePoolChartVersion = "v0.9.0"
-
-	// EPP (Endpoint Picker) image configuration.
-	// The llm-d-router chart composes the image as: {registry}/{repository}:{tag}
-	// Using llm-d router endpoint picker which provides advanced scheduling plugins
-	// (KV cache-aware routing, P/D disaggregation, pluggable filters/scorers).
-	// See: https://github.com/llm-d/llm-d-router
-	EPPImageRegistry   = "mcr.microsoft.com/oss/v2/llm-d"
-	EPPImageRepository = "llm-d-router-endpoint-picker"
-	EPPImageTag        = "v0.9.0"
 )
 
 func GenerateHeadlessServiceManifest(workspaceObj *kaitov1beta1.Workspace) *corev1.Service {
@@ -388,7 +372,7 @@ func GenerateManifestWithPodTemplate(workspaceObj *kaitov1beta1.Workspace, toler
 }
 
 // GenerateInferencePoolOCIRepository generates a Flux OCIRepository for the inference pool.
-func GenerateInferencePoolOCIRepository(inferenceSetObj *kaitov1beta1.InferenceSet) *sourcev1.OCIRepository {
+func GenerateInferencePoolOCIRepository(inferenceSetObj *kaitov1beta1.InferenceSet, sources inferencepool.Sources) *sourcev1.OCIRepository {
 	return &sourcev1.OCIRepository{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      InferencePoolName(inferenceSetObj.Name),
@@ -398,11 +382,12 @@ func GenerateInferencePoolOCIRepository(inferenceSetObj *kaitov1beta1.InferenceS
 			},
 		},
 		Spec: sourcev1.OCIRepositorySpec{
-			// Chart source for llm-d router gateway;
-			// keep in sync with InferencePoolChartVersion when upgrading.
-			URL: InferencePoolChartURL,
+			// Chart source for llm-d router gateway; defaults to
+			// inferencepool.InferencePoolChartURL and inferencepool.InferencePoolChartVersion.
+			URL:      sources.ChartURL,
+			Provider: sources.OCIRepositoryProvider(),
 			Reference: &sourcev1.OCIRepositoryRef{
-				Tag: InferencePoolChartVersion,
+				Tag: sources.ChartVersion,
 			},
 		},
 	}
@@ -416,7 +401,7 @@ func inferencePoolTargetPort() int32 {
 }
 
 // GenerateInferencePoolHelmRelease generates a Flux HelmRelease for the inference pool.
-func GenerateInferencePoolHelmRelease(inferenceSetObj *kaitov1beta1.InferenceSet) (*helmv2.HelmRelease, error) {
+func GenerateInferencePoolHelmRelease(inferenceSetObj *kaitov1beta1.InferenceSet, sources inferencepool.Sources) (*helmv2.HelmRelease, error) {
 	inferencePoolName := InferencePoolName(inferenceSetObj.Name)
 	// llm-d-router-gateway v0.9.0 has no value for extending EPP pod labels.
 	eppPodLabelPatch, err := json.Marshal([]map[string]string{{
@@ -443,9 +428,9 @@ func GenerateInferencePoolHelmRelease(inferenceSetObj *kaitov1beta1.InferenceSet
 		"router": map[string]any{
 			"epp": map[string]any{
 				"image": map[string]string{
-					"registry":   EPPImageRegistry,
-					"repository": EPPImageRepository,
-					"tag":        EPPImageTag,
+					"registry":   sources.EPPImageRegistry,
+					"repository": sources.EPPImageRepository,
+					"tag":        sources.EPPImageTag,
 					"pullPolicy": string(corev1.PullIfNotPresent),
 				},
 				"resources": map[string]any{

@@ -425,6 +425,41 @@ async def _handler_with_one_document():
 
 
 @pytest.mark.asyncio
+async def test_delete_index_deletes_the_collection():
+    """A deleted index is not restored on startup, and an index created again
+    under the same name does not contain the old documents."""
+    handler = await _handler_with_one_document()
+
+    await handler.delete_index("test_index")
+
+    assert not handler.client.collection_exists("test_index")
+    handler._restore_indexes_from_qdrant()
+    assert handler.list_indexes() == []
+
+    await handler.index_documents("test_index", [Document(text="New document.")])
+    listed = await handler.list_documents_in_index("test_index", limit=10, offset=0)
+    assert [doc.text for doc in listed.documents] == ["New document."]
+
+
+@pytest.mark.asyncio
+async def test_delete_index_failure_keeps_the_index():
+    """The index stays available when Qdrant cannot delete the collection, so
+    the request can be retried."""
+    handler = await _handler_with_one_document()
+
+    with (
+        patch.object(
+            handler.aclient, "delete_collection", side_effect=RuntimeError("boom")
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await handler.delete_index("test_index")
+
+    assert exc_info.value.status_code == 500
+    assert handler.list_indexes() == ["test_index"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "metadata_filter",
     [{"score": 0.9}, {"branch": ["main", "dev"]}, {"branch": None}],
@@ -460,3 +495,33 @@ async def test_retrieve_failure_restores_fusion_fn():
 
     assert exc_info.value.status_code == 500
     assert index.vector_store._hybrid_fusion_fn == original_fusion_fn
+
+
+@pytest.mark.asyncio
+async def test_update_document_failure_keeps_the_stored_document():
+    """A document survives an update whose embedding fails, and a retry replaces
+    every old chunk of it."""
+    handler = QdrantVectorStoreHandler(MockEmbedding(embed_dim=8))
+    long_text = "KAITO runs models on Kubernetes. " * 400
+    doc_id = (await handler.index_documents("test_index", [Document(text=long_text)]))[
+        0
+    ]
+    before = await handler.list_documents_in_index("test_index", limit=50, offset=0)
+    assert before.count > 1
+    update = [Document(doc_id=doc_id, text="Short new text.")]
+
+    with (
+        patch.object(
+            MockEmbedding, "_get_text_embeddings", side_effect=RuntimeError("boom")
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await handler.update_documents("test_index", update)
+
+    assert exc_info.value.status_code == 500
+    after = await handler.list_documents_in_index("test_index", limit=50, offset=0)
+    assert after == before
+
+    await handler.update_documents("test_index", update)
+    listed = await handler.list_documents_in_index("test_index", limit=50, offset=0)
+    assert [doc.text for doc in listed.documents] == ["Short new text."]

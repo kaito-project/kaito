@@ -34,6 +34,13 @@ func TestGetSKUHandler(t *testing.T) {
 		assert.NotNil(t, h)
 	})
 
+	t.Run("gcp provider returns handler", func(t *testing.T) {
+		t.Setenv("CLOUD_PROVIDER", consts.GCPCloudName)
+		h, err := GetSKUHandler()
+		assert.NoError(t, err)
+		assert.NotNil(t, h)
+	})
+
 	t.Run("unknown provider returns error", func(t *testing.T) {
 		t.Setenv("CLOUD_PROVIDER", "unknown-cloud")
 		_, err := GetSKUHandler()
@@ -137,6 +144,26 @@ func TestGetGPUConfigFromNode(t *testing.T) {
 		assert.True(t, got.IsMIG)
 		assert.Equal(t, nvidia.GPUModelA100, got.CanonicalGPUModel())
 	})
+}
+
+func TestGetGPUConfigFromNodeGCP(t *testing.T) {
+	t.Setenv("CLOUD_PROVIDER", consts.GCPCloudName)
+
+	// GKE nodes with the managed GPU driver have no GFD labels by default.
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "gke-l4-node",
+			Labels: map[string]string{corev1.LabelInstanceTypeStable: "g2-standard-8"},
+		},
+	}
+
+	got, err := GetGPUConfigFromNode(node)
+	assert.NoError(t, err)
+	assert.Equal(t, "g2-standard-8", got.SKU)
+	assert.Equal(t, 1, got.GPUCount)
+	assert.Equal(t, "NVIDIA L4", got.GPUModel)
+	assert.Equal(t, resource.MustParse("24Gi"), got.GPUMem)
+	assert.Equal(t, accelerator.TypeNVIDIA, got.Accelerator)
 }
 
 func TestScaleGPUConfigToCount(t *testing.T) {

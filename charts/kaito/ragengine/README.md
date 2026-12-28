@@ -85,7 +85,7 @@ With persistent storage configured, vector indexes are automatically saved durin
 | Key                          | Type   | Default                                      | Description                                                   |
 |------------------------------|--------|----------------------------------------------|---------------------------------------------------------------|
 | affinity                     | object | `{}`                                         | Pod affinity settings                                         |
-| cloudProviderName            | string | `"azure"`                                    | Karpenter cloud provider name. Values can be "azure" or "aws" |
+| cloudProviderName            | string | `"azure"`                                    | Karpenter cloud provider name. Values can be "azure", "aws" or "gcp" |
 | image.pullPolicy             | string | `"IfNotPresent"`                             | Image pull policy                                             |
 | image.repository             | string | `"mcr.microsoft.com/aks/kaito/ragengine"`    | RAGEngine controller image repository                         |
 | image.tag                    | string | `"0.13.0"`                                   | RAGEngine controller image tag                                |

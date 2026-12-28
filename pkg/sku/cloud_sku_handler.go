@@ -63,6 +63,8 @@ func GetCloudSKUHandler(cloud string) CloudSKUHandler {
 		return NewAwsSKUHandler()
 	case consts.ArcCloudName:
 		return NewArcSKUHandler()
+	case consts.GCPCloudName:
+		return NewGCPSKUHandler()
 	default:
 		return nil
 	}

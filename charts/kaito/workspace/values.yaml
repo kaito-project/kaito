@@ -92,6 +92,13 @@ nvidiaDevicePlugin:
   image: "mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin:v0.20.2-4" # image-bump: mcr.microsoft.com/oss/v2/nvidia/k8s-device-plugin
   imagePullPolicy: "IfNotPresent"
 
+# ResourceQuota that allows pods with a system-critical priority class in the
+# release namespace. Set enabled: true on GKE, which rejects the controller and
+# node DaemonSet pods without it.
+criticalPodsQuota:
+  enabled: false
+  pods: 10000
+
 # Spot instance support for Azure GPU node pools.
 # Set enabled: true to allow workloads to be scheduled on Azure Spot nodes.
 # This adds the required toleration for Azure Spot node pools.

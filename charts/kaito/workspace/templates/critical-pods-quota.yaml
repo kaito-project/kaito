@@ -1,0 +1,21 @@
+{{- if .Values.criticalPodsQuota.enabled }}
+# Some clusters, such as GKE, only admit pods that use a system-critical
+# PriorityClass into namespaces with a ResourceQuota that matches it.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "kaito.fullname" . }}-critical-pods
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kaito.labels" . | nindent 4 }}
+spec:
+  hard:
+    pods: {{ .Values.criticalPodsQuota.pods | quote }}
+  scopeSelector:
+    matchExpressions:
+      - operator: In
+        scopeName: PriorityClass
+        values:
+          - system-node-critical
+          - system-cluster-critical
+{{- end }}

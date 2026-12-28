@@ -68,6 +68,10 @@ helm upgrade --install kaito-workspace kaito/workspace \
 - Running Workspaces keep their base image until their pods restart.
 </details>
 
+:::note
+On GKE, add `--set criticalPodsQuota.enabled=true`. GKE does not start the KAITO controller without this quota.
+:::
+
 ### Verify KAITO Installation
 
 Check that the KAITO workspace controller is running:

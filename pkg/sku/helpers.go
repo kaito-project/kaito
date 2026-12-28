@@ -93,7 +93,7 @@ func GetGPUConfigFromNode(node *corev1.Node) (*GPUConfig, error) {
 // GetGPUConfigFromNodeWithHandler is GetGPUConfigFromNode with an explicit
 // SKU handler. A nil handler resolves from GPU Feature Discovery labels only.
 func GetGPUConfigFromNodeWithHandler(handler CloudSKUHandler, node *corev1.Node) (*GPUConfig, error) {
-	if handler != nil && !nvidia.HasMIGConfig(node.Labels) {
+	if handler != nil && !nvidia.HasMIGConfig(node.Labels) && node.Labels[labelGKEGPUPartitionSize] == "" {
 		if instanceType := node.Labels[corev1.LabelInstanceTypeStable]; instanceType != "" {
 			if config := handler.GetGPUConfigBySKU(instanceType); config != nil {
 				return config, nil

@@ -19,6 +19,11 @@ import (
 	"github.com/kaito-project/kaito/pkg/accelerator"
 )
 
+// labelGKEGPUPartitionSize is set by GKE on nodes whose GPUs are split into MIG
+// slices, for example "1g.5gb".
+// Reference: https://cloud.google.com/kubernetes-engine/docs/how-to/gpus-multi
+const labelGKEGPUPartitionSize = "cloud.google.com/gke-gpu-partition-size"
+
 func NewGCPSKUHandler() CloudSKUHandler {
 	// Reference: https://cloud.google.com/compute/docs/gpus
 	// KAITO only supports GPUs with CUDA compute capability >= 8.0 (Ampere and newer).

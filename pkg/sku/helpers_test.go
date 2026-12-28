@@ -166,6 +166,40 @@ func TestGetGPUConfigFromNodeGCP(t *testing.T) {
 	assert.Equal(t, accelerator.TypeNVIDIA, got.Accelerator)
 }
 
+func TestGetGPUConfigFromNodeGKEPartitionedGPU(t *testing.T) {
+	t.Setenv("CLOUD_PROVIDER", consts.GCPCloudName)
+
+	newNode := func() *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "gke-mig-node",
+				Labels: map[string]string{
+					corev1.LabelInstanceTypeStable: "a2-highgpu-1g",
+					labelGKEGPUPartitionSize:       "1g.5gb",
+				},
+			},
+		}
+	}
+
+	t.Run("without GFD labels the node is rejected", func(t *testing.T) {
+		_, err := GetGPUConfigFromNode(newNode())
+		assert.ErrorContains(t, err, "missing required nvidia.com labels")
+	})
+
+	t.Run("GFD labels are used instead of the known instance type", func(t *testing.T) {
+		node := newNode()
+		node.Labels[nvidia.LabelGPUProduct] = "NVIDIA-A100-SXM4-40GB-MIG-1g.5gb"
+		node.Labels[nvidia.LabelGPUCount] = "1"
+		node.Labels[nvidia.LabelGPUMemory] = "5120"
+
+		got, err := GetGPUConfigFromNode(node)
+		assert.NoError(t, err)
+		assert.Equal(t, UnknownSKU, got.SKU)
+		expectedMemory := resource.MustParse("5Gi")
+		assert.Zero(t, expectedMemory.Cmp(got.GPUMem))
+	})
+}
+
 func TestScaleGPUConfigToCount(t *testing.T) {
 	perGPU := int64(80) * GiB
 	nodeCfg := &GPUConfig{

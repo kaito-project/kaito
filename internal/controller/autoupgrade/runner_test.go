@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -878,6 +879,32 @@ func TestReconcileSurge_NoCreateWhileSurgeInFlight(t *testing.T) {
 	stillThere := &kaitov1beta1.Workspace{}
 	require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(blue), stillThere))
 	assert.True(t, stillThere.DeletionTimestamp.IsZero())
+}
+
+// TestReconcileSurge_CreatesWorkspaceAtNodeCountLimit verifies that an InferenceSet held below
+// spec.replicas by spec.nodeCountLimit is still upgraded instead of waiting for replicas that
+// are never created.
+func TestReconcileSurge_CreatesWorkspaceAtNodeCountLimit(t *testing.T) {
+	const (
+		ns       = "default"
+		isName   = "bg-is"
+		oldImage = "mcr.microsoft.com/aks/kaito/kaito-base:0.3.0"
+	)
+	setTestRegistry(t)
+
+	is := makeSurgeInferenceSet(isName, ns)
+	is.Spec.Replicas = ptr.To(int32(3))
+	is.Spec.NodeCountLimit = 1
+	blue := makeWorkspace("blue-1", ns, isName, kaitov1beta1.WorkspaceStateReady, nil)
+	blue.Status.TargetNodeCount = 1
+	blueSS := makeStatefulSet("blue-1", ns, oldImage)
+
+	cl := newFakeClient(is, blue, blueSS)
+	r := &AutoUpgradeRunner{Client: cl}
+
+	r.reconcileInferenceSet(context.Background(), is)
+
+	assert.Len(t, listWorkspacesInNamespace(t, cl, ns), 2)
 }
 
 // TestReconcileSurge_NoCreateWhenAllUpToDate verifies no new Workspace is created when the

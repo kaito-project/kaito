@@ -406,10 +406,7 @@ func (r *AutoUpgradeRunner) reconcileSurge(ctx context.Context, inferenceSetObj 
 	//     retire an old Workspace (returning the count to desired) before adding another.
 	//   - liveCount < desired: the controller is still scaling up and will create new-image
 	//     Workspaces on its own, so no surge is needed.
-	desiredReplicas := int32(1)
-	if inferenceSetObj.Spec.Replicas != nil {
-		desiredReplicas = *inferenceSetObj.Spec.Replicas
-	}
+	desiredReplicas, _ := inferenceset.DesiredReplicas(inferenceSetObj, wsList.Items)
 	if liveCount != int(desiredReplicas) {
 		klog.V(4).InfoS("AutoUpgradeRunner: upgrade surge in flight or scaling, skipping",
 			"inferenceset", klog.KObj(inferenceSetObj), "live", liveCount, "desired", desiredReplicas)

@@ -770,6 +770,107 @@ func TestInferenceSetReadyIgnoresDeletingWorkspaces(t *testing.T) {
 	}
 }
 
+// A replica needs targetNodeCount nodes, which is only known once the first Workspace reports it.
+func TestInferenceSetStaysWithinNodeCountLimit(t *testing.T) {
+	testcases := map[string]struct {
+		replicas       int32
+		nodeCountLimit int
+		byo            bool
+		// nodeCounts holds status.targetNodeCount of the existing Workspaces, oldest first.
+		nodeCounts         []int32
+		expectedWorkspaces int
+		expectedNote       string
+	}{
+		"no limit creates every replica": {
+			replicas: 3, expectedWorkspaces: 3,
+		},
+		"creates only the first replica while the node count is unknown": {
+			replicas: 3, nodeCountLimit: 2, expectedWorkspaces: 1,
+		},
+		"waits for the first replica to report its node count": {
+			replicas: 3, nodeCountLimit: 2, nodeCounts: []int32{0}, expectedWorkspaces: 1,
+		},
+		"keeps existing replicas while the node count is unknown": {
+			replicas: 3, nodeCountLimit: 1, nodeCounts: []int32{0, 0, 0}, expectedWorkspaces: 3,
+		},
+		"creates every replica that fits": {
+			replicas: 3, nodeCountLimit: 3, nodeCounts: []int32{1}, expectedWorkspaces: 3,
+		},
+		"limits replicas with one node": {
+			replicas: 3, nodeCountLimit: 2, nodeCounts: []int32{1}, expectedWorkspaces: 2,
+			expectedNote: "spec.nodeCountLimit 2 allows only 2 of 3 replicas",
+		},
+		"limits replicas with several nodes": {
+			replicas: 3, nodeCountLimit: 5, nodeCounts: []int32{2}, expectedWorkspaces: 2,
+			expectedNote: "spec.nodeCountLimit 5 allows only 2 of 3 replicas",
+		},
+		"keeps one replica when the limit is lower than its node count": {
+			replicas: 2, nodeCountLimit: 1, nodeCounts: []int32{4}, expectedWorkspaces: 1,
+			expectedNote: "spec.nodeCountLimit 1 allows only 1 of 2 replicas",
+		},
+		"removes replicas after the limit is lowered": {
+			replicas: 3, nodeCountLimit: 1, nodeCounts: []int32{1, 1, 1}, expectedWorkspaces: 1,
+			expectedNote: "spec.nodeCountLimit 1 allows only 1 of 3 replicas",
+		},
+		"uses the node count of the oldest replica": {
+			replicas: 2, nodeCountLimit: 2, nodeCounts: []int32{1, 2}, expectedWorkspaces: 2,
+		},
+		"scales to zero": {
+			replicas: 0, nodeCountLimit: 2, nodeCounts: []int32{1}, expectedWorkspaces: 0,
+		},
+		"ignores the limit with bring-your-own nodes": {
+			replicas: 3, nodeCountLimit: 1, byo: true, nodeCounts: []int32{1}, expectedWorkspaces: 3,
+		},
+	}
+
+	for name, tc := range testcases {
+		t.Run(name, func(t *testing.T) {
+			originalGate := featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning]
+			featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] = tc.byo
+			t.Cleanup(func() {
+				featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] = originalGate
+			})
+
+			ctx := context.Background()
+			inferenceSet := testutil.MockInferenceSetWithPreset.DeepCopy()
+			inferenceSet.Spec.Replicas = lo.ToPtr(tc.replicas)
+			inferenceSet.Spec.NodeCountLimit = tc.nodeCountLimit
+
+			created := time.Now().Add(-time.Hour)
+			objs := []client.Object{inferenceSet}
+			for i, nodeCount := range tc.nodeCounts {
+				ws := inferencesetpkg.NewWorkspaceForInferenceSet(ctx, inferenceSet)
+				ws.Name = fmt.Sprintf("%s-%d", inferenceSet.Name, i)
+				ws.GenerateName = ""
+				ws.CreationTimestamp = v1.NewTime(created.Add(time.Duration(i) * time.Minute))
+				ws.Status.TargetNodeCount = nodeCount
+				objs = append(objs, ws)
+			}
+
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1beta1.AddToScheme(scheme))
+			require.NoError(t, appsv1.AddToScheme(scheme))
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(inferenceSet).WithObjects(objs...).Build()
+			reconciler := NewInferenceSetReconciler(cl, scheme, logr.Discard(), nil)
+
+			_, err := reconciler.addOrUpdateInferenceSet(ctx, inferenceSet)
+			require.NoError(t, err)
+			assertWorkspaceCount(t, ctx, cl, inferenceSet, tc.expectedWorkspaces)
+
+			got := &v1beta1.InferenceSet{}
+			require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(inferenceSet), got))
+			assert.Equal(t, tc.expectedWorkspaces, got.Status.Replicas)
+			ready := meta.FindStatusCondition(got.Status.Conditions, string(v1beta1.InferenceSetConditionTypeReady))
+			require.NotNil(t, ready)
+			if tc.expectedNote == "" {
+				assert.NotContains(t, ready.Message, "nodeCountLimit")
+			} else {
+				assert.Contains(t, ready.Message, tc.expectedNote)
+			}
+		})
+	}
+}
+
 func assertWorkspaceCount(t *testing.T, ctx context.Context, cl client.Client, inferenceSet *v1beta1.InferenceSet, expected int) {
 	t.Helper()
 	workspaceList := &v1beta1.WorkspaceList{}

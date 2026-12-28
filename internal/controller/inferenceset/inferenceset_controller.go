@@ -447,9 +447,10 @@ func (c *InferenceSetReconciler) addOrUpdateInferenceSet(ctx context.Context, iO
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	desiredReplicas := int32(1)
-	if iObj.Spec.Replicas != nil {
-		desiredReplicas = *iObj.Spec.Replicas
+	desiredReplicas, limited := inferenceset.DesiredReplicas(iObj, wsList.Items)
+	limitNote := ""
+	if limited {
+		limitNote = fmt.Sprintf("; spec.nodeCountLimit %d allows only %d of %d replicas", iObj.Spec.NodeCountLimit, desiredReplicas, *iObj.Spec.Replicas)
 	}
 
 	klog.InfoS("Found workspaces for inference set", "name", iObj.Name,
@@ -602,14 +603,14 @@ func (c *InferenceSetReconciler) addOrUpdateInferenceSet(ctx context.Context, iO
 	// A surge replica created by an upgrade is ready before the replica it replaces is deleted.
 	if readyReplicas >= int(desiredReplicas) {
 		if err = inferenceset.UpdateStatusConditionIfNotMatch(ctx, c.Client, iObj, kaitov1beta1.InferenceSetConditionTypeReady, metav1.ConditionTrue,
-			"inferencesetReady", "inferenceset is ready"); err != nil {
+			"inferencesetReady", "inferenceset is ready"+limitNote); err != nil {
 			klog.ErrorS(err, "failed to update inferenceset status", "inferenceset", klog.KObj(iObj))
 			return reconcile.Result{}, err
 		}
 	} else {
 		notReadyReason, notReadyMessage := analyzeNotReadyWorkspaces(wsList.Items, readyReplicas, desiredReplicas)
 		if err = inferenceset.UpdateStatusConditionIfNotMatch(ctx, c.Client, iObj, kaitov1beta1.InferenceSetConditionTypeReady, metav1.ConditionFalse,
-			notReadyReason, notReadyMessage); err != nil {
+			notReadyReason, notReadyMessage+limitNote); err != nil {
 			klog.ErrorS(err, "failed to update inferenceset status", "inferenceset", klog.KObj(iObj))
 			return reconcile.Result{}, err
 		}

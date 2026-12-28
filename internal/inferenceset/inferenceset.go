@@ -33,6 +33,7 @@ import (
 
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
+	"github.com/kaito-project/kaito/internal/featuregates"
 	"github.com/kaito-project/kaito/internal/k8s/resources"
 )
 
@@ -83,6 +84,44 @@ func ListWorkspaces(ctx context.Context, iObj *kaitov1beta1.InferenceSet, kubeCl
 		)
 	})
 	return workspaceList, err
+}
+
+// DesiredReplicas returns the number of Workspaces the InferenceSet should have:
+// spec.replicas, lowered to what fits in spec.nodeCountLimit. The second result
+// reports whether the limit lowered it.
+//
+// The nodes per replica are only known once a Workspace reports
+// status.targetNodeCount. Until then, only the first replica is created and
+// existing replicas are kept.
+func DesiredReplicas(iObj *kaitov1beta1.InferenceSet, workspaces []kaitov1beta1.Workspace) (int32, bool) {
+	replicas := int32(1)
+	if iObj.Spec.Replicas != nil {
+		replicas = *iObj.Spec.Replicas
+	}
+	// KAITO creates no nodes when they are bring-your-own.
+	if iObj.Spec.NodeCountLimit <= 0 || featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] {
+		return replicas, false
+	}
+
+	// Replicas created with a different inference config can need another number
+	// of nodes. Use the oldest one, because the list order is random.
+	var oldest *kaitov1beta1.Workspace
+	for i := range workspaces {
+		ws := &workspaces[i]
+		if ws.Status.TargetNodeCount > 0 && (oldest == nil || ws.CreationTimestamp.Before(&oldest.CreationTimestamp)) {
+			oldest = ws
+		}
+	}
+	if oldest == nil {
+		return min(replicas, int32(max(1, len(workspaces)))), false
+	}
+
+	// Keep one replica even if it needs more nodes than the limit, like keda-kaito-scaler.
+	maxReplicas := max(1, iObj.Spec.NodeCountLimit/int(oldest.Status.TargetNodeCount))
+	if maxReplicas >= int(replicas) {
+		return replicas, false
+	}
+	return int32(maxReplicas), true
 }
 
 // NewWorkspaceForInferenceSet builds the child Workspace object owned by the

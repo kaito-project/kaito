@@ -20,6 +20,7 @@ const (
 	AzureCloudName = "azure"
 	AWSCloudName   = "aws"
 	ArcCloudName   = "arc"
+	GCPCloudName   = "gcp"
 )
 
 // CSIDriverNameAzureBlob is the CSI driver used for model streaming on Azure.

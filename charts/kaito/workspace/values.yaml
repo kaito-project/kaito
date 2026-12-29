@@ -130,7 +130,7 @@ nodeSelector:
   kubernetes.io/os: linux
 tolerations: []
 affinity: {}
-# Values can be "azure" or "aws" or "arc"
+# Values can be "azure" or "aws" or "arc" or "gcp"
 cloudProviderName: "azure"
 clusterName: "kaito"
 # Set values for the Flux controller to only install the Helm controller

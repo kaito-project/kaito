@@ -39,7 +39,11 @@ const (
 	SpeculativeDecodingMethodMTP     = "mtp"
 	SpeculativeDecodingMethodDSpark  = "dspark"
 	mtpSpeculativeDecodingTokenCount = 1
-	defaultGPUMemoryUtilization      = "0.92"
+	mistralParser                    = "mistral"
+	// mistralToolTokensMinVocabSize is the vocab_size Mistral moved to, from
+	// 32000, when it added tool-call control tokens to its tokenizer.
+	mistralToolTokensMinVocabSize = 32768
+	defaultGPUMemoryUtilization   = "0.92"
 )
 
 // Please update the following model-specific configurations when adding new models to model catalog
@@ -957,6 +961,25 @@ func (g *Generator) applyFamilyParsers() (nonReasoning bool) {
 	return nonReasoning
 }
 
+// dropUnsupportedMistralParsers clears the mistral parsers for models whose
+// tokenizer predates the [TOOL_CALLS] token, such as Mistral-7B-Instruct-v0.2.
+// Both parsers need that token, and vLLM exits at startup without it.
+// vocab_size only approximates the tokenizer check, but it is all a custom
+// model provides here. Configs without it, including catalog entries, are left
+// as is.
+func (g *Generator) dropUnsupportedMistralParsers() {
+	vocabSize := getInt(g.ModelConfig, []string{"vocab_size"}, 0)
+	if vocabSize <= 0 || vocabSize >= mistralToolTokensMinVocabSize {
+		return
+	}
+	if g.Param.Metadata.ToolCallParser == mistralParser {
+		g.Param.Metadata.ToolCallParser = ""
+	}
+	if g.Param.Metadata.ReasoningParser == mistralParser {
+		g.Param.Metadata.ReasoningParser = ""
+	}
+}
+
 func (g *Generator) ParseModelMetadata() {
 	maxPos := getInt(g.ModelConfig, configKeyMap["modelTokenLimit"], DefaultModelTokenLimit)
 
@@ -1001,6 +1024,8 @@ func (g *Generator) ParseModelMetadata() {
 			}
 		}
 	}
+
+	g.dropUnsupportedMistralParsers()
 
 	// Parse quantization config (e.g., AWQ, GPTQ) from HuggingFace config.json.
 	if qc, ok := g.ModelConfig["quantization_config"].(map[string]interface{}); ok {

@@ -15,6 +15,7 @@ package catalog
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -414,6 +415,32 @@ func TestResolveCustomModelAppliesReferenceModel(t *testing.T) {
 	assert.Equal(t, "deepseek_v32", hinted.Model.GetInferenceParameters().VLLM.ModelRunParams["tool-call-parser"])
 	assert.NotEqual(t, "deepseek_v32", plain.Model.GetInferenceParameters().VLLM.ModelRunParams["tool-call-parser"],
 		"models sharing a config.json but not a reference must not share cached parameters")
+}
+
+func TestResolveCustomModelMistralParserFlags(t *testing.T) {
+	const configFormat = `{"architectures":["MistralForCausalLM"],"hidden_size":4096,"num_hidden_layers":32,"num_attention_heads":32,"num_key_value_heads":8,"max_position_embeddings":32768,"vocab_size":%d}`
+	parserFlags := []string{"tool-call-parser", "enable-auto-tool-choice", "reasoning-parser"}
+
+	for _, tc := range []struct {
+		vocabSize   int
+		expectFlags bool
+	}{
+		{vocabSize: 32000, expectFlags: false},
+		{vocabSize: 32768, expectFlags: true},
+	} {
+		t.Run(fmt.Sprintf("vocab_size %d", tc.vocabSize), func(t *testing.T) {
+			resolved, err := ResolveCustomModelFromConfig([]byte(fmt.Sprintf(configFormat, tc.vocabSize)), 1<<30)
+			require.NoError(t, err)
+			runParams := resolved.Model.GetInferenceParameters().VLLM.ModelRunParams
+			for _, flag := range parserFlags {
+				if tc.expectFlags {
+					assert.Contains(t, runParams, flag)
+				} else {
+					assert.NotContains(t, runParams, flag)
+				}
+			}
+		})
+	}
 }
 
 func TestResolveCustomModelRejectsMalformedReferenceModel(t *testing.T) {

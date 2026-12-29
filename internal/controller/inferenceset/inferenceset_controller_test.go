@@ -776,6 +776,7 @@ func TestInferenceSetStaysWithinNodeCountLimit(t *testing.T) {
 		replicas       int32
 		nodeCountLimit int
 		byo            bool
+		cpu            bool
 		// nodeCounts holds status.targetNodeCount of the existing Workspaces, oldest first.
 		nodeCounts         []int32
 		expectedWorkspaces int
@@ -821,6 +822,9 @@ func TestInferenceSetStaysWithinNodeCountLimit(t *testing.T) {
 		"ignores the limit with bring-your-own nodes": {
 			replicas: 3, nodeCountLimit: 1, byo: true, nodeCounts: []int32{1}, expectedWorkspaces: 3,
 		},
+		"ignores the limit with a CPU preset": {
+			replicas: 3, nodeCountLimit: 1, cpu: true, nodeCounts: []int32{1, 1, 1}, expectedWorkspaces: 3,
+		},
 	}
 
 	for name, tc := range testcases {
@@ -833,6 +837,10 @@ func TestInferenceSetStaysWithinNodeCountLimit(t *testing.T) {
 
 			ctx := context.Background()
 			inferenceSet := testutil.MockInferenceSetWithPreset.DeepCopy()
+			if tc.cpu {
+				inferenceSet = testutil.MockInferenceSetWithPresetVLLM.DeepCopy()
+				inferenceSet.Spec.Template.Resource.InstanceType = "Standard_D16s_v6"
+			}
 			inferenceSet.Spec.Replicas = lo.ToPtr(tc.replicas)
 			inferenceSet.Spec.NodeCountLimit = tc.nodeCountLimit
 

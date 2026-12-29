@@ -447,7 +447,7 @@ func (c *InferenceSetReconciler) addOrUpdateInferenceSet(ctx context.Context, iO
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	desiredReplicas, limited := inferenceset.DesiredReplicas(iObj, wsList.Items)
+	desiredReplicas, limited := inferenceset.DesiredReplicas(ctx, iObj, wsList.Items)
 	limitNote := ""
 	if limited {
 		limitNote = fmt.Sprintf("; spec.nodeCountLimit %d allows only %d of %d replicas", iObj.Spec.NodeCountLimit, desiredReplicas, *iObj.Spec.Replicas)

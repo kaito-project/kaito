@@ -93,13 +93,17 @@ func ListWorkspaces(ctx context.Context, iObj *kaitov1beta1.InferenceSet, kubeCl
 // The nodes per replica are only known once a Workspace reports
 // status.targetNodeCount. Until then, only the first replica is created and
 // existing replicas are kept.
-func DesiredReplicas(iObj *kaitov1beta1.InferenceSet, workspaces []kaitov1beta1.Workspace) (int32, bool) {
+func DesiredReplicas(ctx context.Context, iObj *kaitov1beta1.InferenceSet, workspaces []kaitov1beta1.Workspace) (int32, bool) {
 	replicas := int32(1)
 	if iObj.Spec.Replicas != nil {
 		replicas = *iObj.Spec.Replicas
 	}
 	// KAITO creates no nodes when they are bring-your-own.
 	if iObj.Spec.NodeCountLimit <= 0 || featuregates.FeatureGates[featuregates.FeatureFlagDisableNodeAutoProvisioning] {
+		return replicas, false
+	}
+	// The limit counts GPU nodes, and CPU presets use none.
+	if kaitov1beta1.IsCPUInferenceTarget(ctx, &iObj.Spec.Template.Inference, iObj.Spec.Template.Resource.InstanceType) {
 		return replicas, false
 	}
 

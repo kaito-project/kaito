@@ -19,7 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"os"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +37,15 @@ const (
 	ConfigAnnotation = "kaito.sh/cache-config"
 	// ConfigKey is the ConfigMap data key containing the attachment YAML document.
 	ConfigKey = "cache.yaml"
+	// DefaultModelWeightsProviderEnv configures the optional cluster-level default model-weights provider.
+	DefaultModelWeightsProviderEnv = "CACHE_DEFAULT_MODEL_WEIGHTS_PROVIDER"
+	// DefaultModelWeightsModeEnv configures the mode for the cluster-level default model-weights provider.
+	DefaultModelWeightsModeEnv = "CACHE_DEFAULT_MODEL_WEIGHTS_MODE"
+)
+
+var (
+	defaultAttachmentMu sync.RWMutex
+	defaultAttachment   *Attachment
 )
 
 // Attachment contains the cache concerns requested by one workload.
@@ -49,16 +61,104 @@ type ConcernConfig struct {
 	Parameters map[string]string `yaml:"parameters,omitempty"`
 }
 
-// HasAttachment reports whether the Workspace references a cache attachment ConfigMap.
-func HasAttachment(workspace *kaitov1beta1.Workspace) bool {
-	return attachmentConfigMapName(workspace) != ""
+// SetDefaultAttachment configures an optional cluster-level default attachment
+// applied when a Workspace does not specify the kaito.sh/cache-config annotation.
+// Pass nil to disable the cluster-level default.
+func SetDefaultAttachment(attachment *Attachment) error {
+	if attachment == nil {
+		defaultAttachmentMu.Lock()
+		defaultAttachment = nil
+		defaultAttachmentMu.Unlock()
+		return nil
+	}
+
+	cloned := cloneAttachment(attachment)
+	if cloned.ModelWeights == nil && cloned.KVCache == nil {
+		return fmt.Errorf("at least one of modelWeights or kvCache must be configured")
+	}
+	if err := validateConcern("modelWeights", cloned.ModelWeights); err != nil {
+		return err
+	}
+	if err := validateConcern("kvCache", cloned.KVCache); err != nil {
+		return err
+	}
+
+	defaultAttachmentMu.Lock()
+	defaultAttachment = cloned
+	defaultAttachmentMu.Unlock()
+	return nil
 }
 
-// ResolveAttachment loads and strictly decodes a Workspace's same-namespace attachment ConfigMap.
+// DefaultAttachment returns a copy of the configured cluster-level default attachment, or nil.
+func DefaultAttachment() *Attachment {
+	defaultAttachmentMu.RLock()
+	defer defaultAttachmentMu.RUnlock()
+	return cloneAttachment(defaultAttachment)
+}
+
+// DefaultAttachmentFromEnv builds the optional cluster-level default attachment
+// from controller environment variables. Returns (nil, nil) when no default provider is set.
+func DefaultAttachmentFromEnv() (*Attachment, error) {
+	provider := strings.TrimSpace(os.Getenv(DefaultModelWeightsProviderEnv))
+	if provider == "" {
+		return nil, nil
+	}
+	mode := Mode(strings.TrimSpace(os.Getenv(DefaultModelWeightsModeEnv)))
+	attachment := &Attachment{
+		ModelWeights: &ConcernConfig{
+			Provider: ProviderName(provider),
+			Mode:     mode,
+		},
+	}
+	if err := validateConcern("modelWeights", attachment.ModelWeights); err != nil {
+		return nil, err
+	}
+	return attachment, nil
+}
+
+func cloneAttachment(in *Attachment) *Attachment {
+	if in == nil {
+		return nil
+	}
+	out := &Attachment{}
+	if in.ModelWeights != nil {
+		out.ModelWeights = cloneConcernConfig(in.ModelWeights)
+	}
+	if in.KVCache != nil {
+		out.KVCache = cloneConcernConfig(in.KVCache)
+	}
+	return out
+}
+
+func cloneConcernConfig(in *ConcernConfig) *ConcernConfig {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	if in.Parameters != nil {
+		out.Parameters = maps.Clone(in.Parameters)
+	}
+	return &out
+}
+
+// HasAttachment reports whether the Workspace has an explicit cache attachment ConfigMap
+// or inherits a configured cluster-level default attachment.
+func HasAttachment(workspace *kaitov1beta1.Workspace) bool {
+	if workspace == nil {
+		return false
+	}
+	return attachmentConfigMapName(workspace) != "" || DefaultAttachment() != nil
+}
+
+// ResolveAttachment loads and strictly decodes a Workspace's same-namespace attachment ConfigMap,
+// falling back to the cluster-level default attachment when no annotation is set.
 func ResolveAttachment(ctx context.Context, kubeClient client.Client, workspace *kaitov1beta1.Workspace) (*Attachment, error) {
+	if workspace == nil {
+		return nil, nil
+	}
 	name := attachmentConfigMapName(workspace)
 	if name == "" {
-		return nil, nil
+		return DefaultAttachment(), nil
 	}
 	if kubeClient == nil {
 		return nil, fmt.Errorf("resolving cache attachment %q: Kubernetes client is unavailable", name)

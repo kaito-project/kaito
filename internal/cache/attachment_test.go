@@ -178,3 +178,137 @@ func TestResolveEffectiveAttachmentModeOnInvalidContent(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultAttachmentResolutionAndPrecedence(t *testing.T) {
+	t.Cleanup(func() {
+		_ = SetDefaultAttachment(nil)
+	})
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	unannotatedWS := &kaitov1beta1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws-default", Namespace: "inference"},
+	}
+
+	t.Run("no annotation and default disabled attaches nothing", func(t *testing.T) {
+		if err := SetDefaultAttachment(nil); err != nil {
+			t.Fatalf("SetDefaultAttachment(nil) error = %v", err)
+		}
+		if HasAttachment(unannotatedWS) {
+			t.Fatal("HasAttachment() = true, want false when default is disabled")
+		}
+		att, err := ResolveAttachment(context.Background(), nil, unannotatedWS)
+		if err != nil || att != nil {
+			t.Fatalf("ResolveAttachment() = (%v, %v), want (nil, nil)", att, err)
+		}
+	})
+
+	t.Run("no annotation and default enabled attaches default dacs opportunistic", func(t *testing.T) {
+		if err := SetDefaultAttachment(&Attachment{
+			ModelWeights: &ConcernConfig{Provider: "dacs", Mode: ModeOpportunistic},
+		}); err != nil {
+			t.Fatalf("SetDefaultAttachment() error = %v", err)
+		}
+		if !HasAttachment(unannotatedWS) {
+			t.Fatal("HasAttachment() = false, want true when default is enabled")
+		}
+		att, err := ResolveAttachment(context.Background(), nil, unannotatedWS)
+		if err != nil {
+			t.Fatalf("ResolveAttachment() error = %v", err)
+		}
+		if att == nil || att.ModelWeights == nil {
+			t.Fatalf("ResolveAttachment() = %#v, want default modelWeights", att)
+		}
+		if att.ModelWeights.Provider != "dacs" || att.ModelWeights.Mode != ModeOpportunistic {
+			t.Fatalf("got (%q, %q), want (dacs, Opportunistic)", att.ModelWeights.Provider, att.ModelWeights.Mode)
+		}
+		// Mutating returned copy must not affect stored default.
+		att.ModelWeights.Mode = ModeRequired
+		att2, err := ResolveAttachment(context.Background(), nil, unannotatedWS)
+		if err != nil || att2.ModelWeights.Mode != ModeOpportunistic {
+			t.Fatalf("stored default was mutated: got (%#v, %v)", att2, err)
+		}
+	})
+
+	t.Run("explicit annotation overrides default including mode Disabled opt-out", func(t *testing.T) {
+		if err := SetDefaultAttachment(&Attachment{
+			ModelWeights: &ConcernConfig{Provider: "dacs", Mode: ModeOpportunistic},
+		}); err != nil {
+			t.Fatalf("SetDefaultAttachment() error = %v", err)
+		}
+
+		disabledCM := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "opt-out", Namespace: "inference"},
+			Data:       map[string]string{ConfigKey: "modelWeights:\n  provider: dacs\n  mode: Disabled\n"},
+		}
+		requiredCM := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "override-req", Namespace: "inference"},
+			Data:       map[string]string{ConfigKey: "modelWeights:\n  provider: other\n  mode: Required\n"},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(disabledCM, requiredCM).Build()
+
+		optOutWS := &kaitov1beta1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "ws-opt-out",
+				Namespace:   "inference",
+				Annotations: map[string]string{ConfigAnnotation: "opt-out"},
+			},
+		}
+		att, err := ResolveEffectiveAttachment(context.Background(), kubeClient, optOutWS)
+		if err != nil {
+			t.Fatalf("ResolveEffectiveAttachment(opt-out) error = %v", err)
+		}
+		if att == nil || att.ModelWeights == nil || att.ModelWeights.Mode != ModeDisabled {
+			t.Fatalf("opt-out resolved to %#v, want mode Disabled", att)
+		}
+
+		overrideWS := &kaitov1beta1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "ws-override",
+				Namespace:   "inference",
+				Annotations: map[string]string{ConfigAnnotation: "override-req"},
+			},
+		}
+		att, err = ResolveEffectiveAttachment(context.Background(), kubeClient, overrideWS)
+		if err != nil {
+			t.Fatalf("ResolveEffectiveAttachment(override) error = %v", err)
+		}
+		if att == nil || att.ModelWeights == nil || att.ModelWeights.Provider != "other" || att.ModelWeights.Mode != ModeRequired {
+			t.Fatalf("override resolved to %#v, want (other, Required)", att)
+		}
+	})
+}
+
+func TestDefaultAttachmentFromEnv(t *testing.T) {
+	t.Run("empty provider returns nil", func(t *testing.T) {
+		t.Setenv(DefaultModelWeightsProviderEnv, "")
+		t.Setenv(DefaultModelWeightsModeEnv, "Opportunistic")
+		att, err := DefaultAttachmentFromEnv()
+		if err != nil || att != nil {
+			t.Fatalf("DefaultAttachmentFromEnv() = (%v, %v), want (nil, nil)", att, err)
+		}
+	})
+
+	t.Run("provider with empty mode defaults to Opportunistic", func(t *testing.T) {
+		t.Setenv(DefaultModelWeightsProviderEnv, "dacs")
+		t.Setenv(DefaultModelWeightsModeEnv, "")
+		att, err := DefaultAttachmentFromEnv()
+		if err != nil {
+			t.Fatalf("DefaultAttachmentFromEnv() error = %v", err)
+		}
+		if att == nil || att.ModelWeights == nil || att.ModelWeights.Provider != "dacs" || att.ModelWeights.Mode != ModeOpportunistic {
+			t.Fatalf("got %#v, want (dacs, Opportunistic)", att)
+		}
+	})
+
+	t.Run("invalid mode returns error", func(t *testing.T) {
+		t.Setenv(DefaultModelWeightsProviderEnv, "dacs")
+		t.Setenv(DefaultModelWeightsModeEnv, "InvalidMode")
+		if _, err := DefaultAttachmentFromEnv(); err == nil {
+			t.Fatal("DefaultAttachmentFromEnv() error = nil, want error for invalid mode")
+		}
+	})
+}

@@ -444,6 +444,38 @@ func TestToolCallParserMap(t *testing.T) {
 	}
 }
 
+func TestMistralParsersRequireToolTokens(t *testing.T) {
+	cases := []struct {
+		name              string
+		modelRepo         string
+		architecture      string
+		vocabSize         interface{}
+		expectedTool      string
+		expectedReasoning string
+	}{
+		{"matched by name, no tool tokens", "mistralai/Mistral-7B-Instruct-v0.2", "MistralForCausalLM", float64(32000), "", ""},
+		{"matched by architecture, no tool tokens", "HuggingFaceH4/zephyr-7b-beta", "MistralForCausalLM", float64(32000), "", ""},
+		{"fine-tune with a few added tokens", "teknium/OpenHermes-2.5-Mistral-7B", "MistralForCausalLM", float64(32002), "", ""},
+		{"first vocabulary with tool tokens", "mistralai/Mistral-Small-Instruct-2409", "MistralForCausalLM", float64(32768), "mistral", "mistral"},
+		{"non-reasoning model keeps its tool parser", "mistralai/Mistral-7B-Instruct-v0.3", "MistralForCausalLM", float64(32768), "mistral", ""},
+		{"vocab_size not declared", "mistralai/Mistral-Medium-3.5-128B", "Mistral3ForConditionalGeneration", nil, "mistral", "mistral"},
+		{"other parsers are unaffected", "org/some-llama", "LlamaForCausalLM", float64(32000), "llama3_json", ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gen := NewGenerator(tc.modelRepo, "")
+			gen.ModelConfig = map[string]interface{}{"architectures": []interface{}{tc.architecture}}
+			if tc.vocabSize != nil {
+				gen.ModelConfig["vocab_size"] = tc.vocabSize
+			}
+			gen.ParseModelMetadata()
+			assert.Equal(t, tc.expectedTool, gen.Param.Metadata.ToolCallParser)
+			assert.Equal(t, tc.expectedReasoning, gen.Param.Metadata.ReasoningParser)
+		})
+	}
+}
+
 func TestTextConfigMerging(t *testing.T) {
 	cases := []struct {
 		name           string

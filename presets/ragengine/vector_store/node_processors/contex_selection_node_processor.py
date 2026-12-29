@@ -39,6 +39,7 @@ class ContextSelectionProcessor(BaseNodePostprocessor):
     _max_tokens: int = PrivateAttr()
     _rag_context_token_fill_ratio: float = PrivateAttr()
     _similarity_threshold: float | None = PrivateAttr()
+    _scores_are_distances: bool = PrivateAttr()
 
     def __init__(
         self,
@@ -46,7 +47,18 @@ class ContextSelectionProcessor(BaseNodePostprocessor):
         llm: LLM | None = None,
         max_tokens: int | None = None,
         similarity_threshold: float | None = None,
+        scores_are_distances: bool = True,
     ) -> None:
+        """
+        Args:
+            rag_context_token_fill_ratio: Share of the available tokens to fill.
+            llm: The LLM whose context window and tokenizer are used.
+            max_tokens: Upper bound for the available tokens.
+            similarity_threshold: Largest squared L2 distance between unit vectors
+                a node may have. Similarities are converted before the comparison.
+            scores_are_distances: True if the node scores are such distances (FAISS
+                L2), False if they are cosine similarities (Qdrant).
+        """
         llm = llm or Settings.llm
 
         super().__init__(
@@ -59,10 +71,19 @@ class ContextSelectionProcessor(BaseNodePostprocessor):
         self._max_tokens = max_tokens or llm.metadata.context_window
 
         self._similarity_threshold = similarity_threshold or None
+        self._scores_are_distances = scores_are_distances
 
     @classmethod
     def class_name(cls) -> str:
         return "ContextSelectionProcessor"
+
+    def _distance(self, node: NodeWithScore) -> float:
+        """Squared L2 distance of the node to the query (lower is better)."""
+        score = node.score or 0.0
+        if self._scores_are_distances:
+            return score
+        # For unit vectors the squared L2 distance is 2 - 2 * cosine similarity.
+        return 2.0 - 2.0 * score
 
     def _postprocess_nodes(
         self,
@@ -96,15 +117,15 @@ class ContextSelectionProcessor(BaseNodePostprocessor):
             )
             return []
 
-        # the scores from faiss are distances and we want to rerank based on relevance
-        ranked_nodes = sorted(nodes, key=lambda x: x.score or 0.0)
+        # Most relevant nodes first, whichever kind of score the store returns
+        ranked_nodes = sorted(nodes, key=self._distance)
 
         result: list[NodeWithScore] = []
         for idx in range(len(ranked_nodes)):
             node = ranked_nodes[idx]
             if (
                 self._similarity_threshold is not None
-                and node.score > self._similarity_threshold
+                and self._distance(node) > self._similarity_threshold
             ):
                 continue
 

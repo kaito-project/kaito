@@ -1730,10 +1730,19 @@ func TestApplyGeneratorRuntimeOverrides(t *testing.T) {
 		{
 			name:      "global model graph policy applies",
 			modelName: "deepseek-v4-flash-0731",
-			gpuModel:  "NVIDIA H100",
+			gpuModel:  "NVIDIA A100",
 			want: map[string]string{
 				"gpu-memory-utilization":            "0.92",
-				"compilation-config.cudagraph_mode": "NONE",
+				"compilation-config.cudagraph_mode": "FULL_DECODE_ONLY",
+			},
+		},
+		{
+			name:      "DeepSeek V4 Flash on H100",
+			modelName: "deepseek-v4-flash-0731",
+			gpuModel:  "NVIDIA H100",
+			want: map[string]string{
+				"gpu-memory-utilization":            "0.95",
+				"compilation-config.cudagraph_mode": "FULL_DECODE_ONLY",
 			},
 		},
 		{

@@ -782,7 +782,9 @@ func TestResolveGPUModelPolicies(t *testing.T) {
 
 	mode, ok = ResolveCUDAGraphMode("deepseek-v4-flash-0731", "NVIDIA A100")
 	assert.True(t, ok)
-	assert.Equal(t, "NONE", mode)
+	assert.Equal(t, "FULL_DECODE_ONLY", mode)
+	assert.Equal(t, "0.95", ResolveGPUMemoryUtilization("deepseek-v4-flash-0731", "NVIDIA H100"))
+	assert.Equal(t, "0.92", ResolveGPUMemoryUtilization("deepseek-v4-flash-0731", "NVIDIA A100"))
 
 	mode, ok = ResolveCUDAGraphMode("deepseek-v4.1-flash-1017", "NVIDIA-H100-80GB-HBM3")
 	assert.True(t, ok)

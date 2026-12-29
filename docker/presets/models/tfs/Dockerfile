@@ -111,6 +111,9 @@ ADD presets/workspace/inference/chat_templates /workspace/chat_templates
 RUN ln -s /workspace/weights /workspace/tfs/weights && \
     ln -s /workspace/weights /workspace/vllm/weights
 
+# GKE mounts its managed NVIDIA driver here without adding it to the library path.
+ENV LD_LIBRARY_PATH=/usr/local/nvidia/lib64
+
 # Declared last: a build argument is part of the cache key of every later RUN,
 # so declaring it earlier would rebuild the dependency layers for each version.
 ARG VERSION

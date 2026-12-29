@@ -21,6 +21,7 @@ import uuid
 from abc import ABC, abstractmethod
 from itertools import islice
 from typing import Any
+from weakref import WeakValueDictionary
 
 import aiorwlock
 from fastapi import HTTPException
@@ -76,6 +77,10 @@ class BaseVectorStore(ABC):
         self.llm = Inference()
         self.embed_model = embed_model
         self.index_map = {}
+        # Held while an index is created or loaded, see _index_creation_lock
+        self._index_creation_locks: WeakValueDictionary[str, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         # Use a reader/writer lock only if needed
         self.use_rwlock = use_rwlock
         self.rwlock = aiorwlock.RWLock() if self.use_rwlock else None
@@ -93,10 +98,21 @@ class BaseVectorStore(ABC):
         self, index_name: str, documents: list[Document]
     ) -> list[str]:
         """Common indexing logic for all vector stores."""
-        if index_name in self.index_map:
-            return await self._append_documents_to_index(index_name, documents)
-        else:
-            return await self._create_new_index(index_name, documents)
+        if index_name not in self.index_map:
+            async with self._index_creation_lock(index_name):
+                # Another request may have created the index in the meantime
+                if index_name not in self.index_map:
+                    return await self._create_new_index(index_name, documents)
+        return await self._append_documents_to_index(index_name, documents)
+
+    def _index_creation_lock(self, index_name: str) -> asyncio.Lock:
+        """Return the lock to hold while putting a new index into index_map.
+
+        Without it, requests that find the index missing at the same time each
+        create it, and the last one replaces the documents of the others.
+        A lock is dropped once no request uses it.
+        """
+        return self._index_creation_locks.setdefault(index_name, asyncio.Lock())
 
     async def _append_documents_to_index(
         self, index_name: str, documents: list[Document]
@@ -855,11 +871,12 @@ class BaseVectorStore(ABC):
         # Check path existence before acquiring any lock
         if not os.path.exists(path):
             raise HTTPException(status_code=404, detail=f"Path does not exist: {path}")
-        if self.use_rwlock:
-            async with self.rwlock.writer_lock:
+        async with self._index_creation_lock(index_name):
+            if self.use_rwlock:
+                async with self.rwlock.writer_lock:
+                    await self._load_internal(index_name, path, overwrite)
+            else:
                 await self._load_internal(index_name, path, overwrite)
-        else:
-            await self._load_internal(index_name, path, overwrite)
 
     def _vector_scores_are_distances(self, index_name: str) -> bool:
         """Whether the index's vector search returns squared L2 distances of

@@ -12,6 +12,7 @@
 # limitations under the License.
 
 
+import asyncio
 import json
 import os
 import time
@@ -74,6 +75,24 @@ class TestQdrantVectorStore(BaseVectorStoreTest):
                 and resp_doc.metadata == expected_doc.metadata
                 for resp_doc, expected_doc in zip(resp.documents, expected_output)
             )
+
+    @pytest.mark.asyncio
+    async def test_requests_that_create_the_same_index_store_a_document_once(
+        self, vector_store_manager
+    ):
+        await asyncio.gather(
+            *(
+                vector_store_manager.index_documents(
+                    "test_index", [Document(text="Same document")]
+                )
+                for _ in range(4)
+            )
+        )
+
+        listed = await vector_store_manager.list_documents_in_index(
+            "test_index", limit=10, offset=0
+        )
+        assert [doc.text for doc in listed.documents] == ["Same document"]
 
     @property
     def expected_query_score(self):

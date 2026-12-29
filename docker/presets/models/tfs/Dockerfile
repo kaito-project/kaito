@@ -29,7 +29,7 @@ RUN apt-get update -y && apt upgrade -y && \
     apt-get install --only-upgrade --no-install-recommends -y libsasl2-2 libsasl2-modules-db && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-FROM dependencies AS base
+FROM dependencies AS packages
 
 ARG UV_VERSION=0.13.4
 
@@ -65,7 +65,37 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     test -d "${RAY_JARS}" && rm -rf "${RAY_JARS}" && \
     python3 /tmp/prune_virtualenv_seed_wheels.py && \
     if [ -d /root/.cache/uv ]; then rm -rf /root/.cache/uv; fi && \
-    test ! -e /root/.cache/uv
+    test ! -e /root/.cache/uv && \
+    : "Set the largest packages aside, one directory per image layer of the base" \
+      "stage. Done in this RUN so that mv renames instead of copying. Fails when a" \
+      "package is gone so that the split is revisited." && \
+    split() { \
+        layer="/layers/$1"; shift; \
+        for path in "$@"; do \
+            mkdir -p "${layer}/$(dirname "${path}")" && mv "${path}" "${layer}/${path}" || return 1; \
+        done; \
+    } && \
+    cd /usr/local/lib/python3.12/site-packages && \
+    split 1 nvidia/cublas nvidia/cudnn nvidia/cusolver && \
+    split 2 nvidia && \
+    split 3 torch && \
+    split 4 vllm && \
+    split 5 triton tokenspeed_triton nvidia_cutlass_dsl bitsandbytes cupy
+
+FROM dependencies AS base
+
+COPY presets/workspace/dependencies/requirements.txt /workspace/requirements.txt
+
+# The Python packages take most of the image. As one layer they are unpacked by
+# a single thread; as several, containerd downloads them in parallel and, with
+# max_concurrent_unpacks set on the node, unpacks them in parallel too.
+ARG SITE_PACKAGES=/usr/local/lib/python3.12/site-packages
+COPY --from=packages /layers/1/ ${SITE_PACKAGES}/
+COPY --from=packages /layers/2/ ${SITE_PACKAGES}/
+COPY --from=packages /layers/3/ ${SITE_PACKAGES}/
+COPY --from=packages /layers/4/ ${SITE_PACKAGES}/
+COPY --from=packages /layers/5/ ${SITE_PACKAGES}/
+COPY --from=packages /usr/local/ /usr/local/
 
 # 1. Huggingface transformers
 COPY presets/workspace/inference/${MODEL_TYPE}/inference_api.py \

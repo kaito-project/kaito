@@ -72,9 +72,9 @@ _request_params: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "ragengine_llm_params", default={}
 )
 
-# One Inference instance serves every request, so the usage an LLM call reports is
-# handed to the request that made the call through this context variable, not
-# through an attribute of the instance (see capture_llm_usage).
+# One Inference instance serves every request, so the usage and finish reason an LLM
+# call reports are handed to the request that made the call through this context
+# variable, not through an attribute of the instance (see capture_llm_usage).
 _captured_llm_usage: ContextVar[dict | None] = ContextVar(
     "captured_llm_usage", default=None
 )
@@ -82,11 +82,12 @@ _captured_llm_usage: ContextVar[dict | None] = ContextVar(
 
 @contextmanager
 def capture_llm_usage() -> Iterator[dict]:
-    """Capture the usage reported by the LLM calls made within the block.
+    """Capture the usage and finish reason of the LLM calls made within the block.
 
     Yields a dict. After an LLM call made in this context, or in a task started from
-    it, its "usage" key holds the usage that call reported (the last call's, if
-    there are several). Concurrent requests each capture only their own calls.
+    it, its "usage" key (chat completions only) and "finish_reason" key hold what
+    that call reported (the last call's, if there are several). Concurrent requests
+    each capture only their own calls.
     """
     captured: dict = {}
     token = _captured_llm_usage.set(captured)
@@ -275,10 +276,14 @@ class Inference(CustomLLM):
 
             resp = await self._async_post_request_raw(data=req, headers=DEFAULT_HEADERS)
 
-            # Hand the usage to the request that made this call (see capture_llm_usage)
+            # Hand the usage and finish reason to the request that made this call
+            # (see capture_llm_usage)
             captured = _captured_llm_usage.get()
             if captured is not None:
                 captured["usage"] = resp.get("usage")
+                captured["finish_reason"] = resp.get("choices", [{}])[0].get(
+                    "finish_reason"
+                )
 
             return ChatResponse(
                 logprobs=resp.get("logprobs", None),
@@ -462,7 +467,11 @@ class Inference(CustomLLM):
         """
         # Check if the response contains OAI format
         if "choices" in response_json and response_json["choices"]:
-            return CompletionResponse(text=response_json["choices"][0].get("text", ""))
+            choice = response_json["choices"][0]
+            captured = _captured_llm_usage.get()
+            if captured is not None:
+                captured["finish_reason"] = choice.get("finish_reason")
+            return CompletionResponse(text=choice.get("text", ""))
         return CompletionResponse(text=str(response_json))
 
     def _get_models_endpoint(self) -> str:

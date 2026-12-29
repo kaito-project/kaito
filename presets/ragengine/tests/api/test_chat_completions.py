@@ -1723,6 +1723,80 @@ async def test_chat_completions_rag_forwards_max_tokens(mock_get, async_client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "llm_url",
+    [
+        "http://localhost:5000/v1/chat/completions",
+        "http://localhost:5000/v1/completions",
+    ],
+)
+@pytest.mark.parametrize(
+    ("llm_finish_reason", "expected"),
+    [
+        ("stop", "stop"),
+        ("length", "length"),
+        ("content_filter", "content_filter"),
+        # Not a value of the OpenAI API, but vLLM can report it.
+        ("abort", "stop"),
+        (None, "stop"),
+    ],
+)
+@respx.mock
+@patch("requests.get")
+async def test_chat_completions_rag_reports_finish_reason_of_llm(
+    mock_get, async_client, llm_url, llm_finish_reason, expected
+):
+    """A RAG answer that the LLM cut off must not be reported as complete."""
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = {
+        "data": [{"id": "mock-model", "max_model_len": 2048}]
+    }
+
+    # "message" is read from a chat completion, "text" from a completion.
+    mock_response = {
+        "id": "chatcmpl-finish-reason",
+        "created": int(time.time()),
+        "model": "mock-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "AI is"},
+                "text": "AI is",
+                "finish_reason": llm_finish_reason,
+            }
+        ],
+    }
+    route = respx.post(llm_url).mock(
+        return_value=httpx.Response(200, json=mock_response)
+    )
+
+    index_request = {
+        "index_name": "finish_reason_index",
+        "documents": [
+            {"text": "This is a test document about AI and machine learning."}
+        ],
+    }
+    response = await async_client.post("/index", json=index_request)
+    assert response.status_code == 200
+
+    chat_request = {
+        "index_name": "finish_reason_index",
+        "model": "mock-model",
+        "messages": [{"role": "user", "content": "What can you tell me about AI?"}],
+        "max_tokens": 100,
+    }
+    with patch("ragengine.inference.inference.LLM_INFERENCE_URL", llm_url):
+        response = await async_client.post("/v1/chat/completions", json=chat_request)
+
+    assert response.status_code == 200
+    assert route.called
+    # The answer used RAG context, so it did not go through passthrough.
+    assert len(response.json()["source_nodes"]) > 0
+    assert response.json()["choices"][0]["message"]["content"] == "AI is"
+    assert response.json()["choices"][0]["finish_reason"] == expected
+
+
+@pytest.mark.asyncio
 @respx.mock
 @patch("requests.get")
 async def test_chat_completions_rag_clamps_max_tokens_to_context_window(

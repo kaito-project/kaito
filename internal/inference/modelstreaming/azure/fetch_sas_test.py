@@ -25,7 +25,10 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import types
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # Stub azure.identity BEFORE loading fetch_sas (its module-level import would otherwise fail).
 _azure = types.ModuleType("azure")
@@ -82,6 +85,48 @@ def test_derive_urls_public_requires_datarefs_segment():
     except ValueError:
         return
     raise AssertionError("expected ValueError for public URL without /datarefs/")
+
+
+def test_http_json_does_not_follow_redirects():
+    seen_by_target = []
+
+    class _Target(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen_by_target.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    target = HTTPServer(("127.0.0.1", 0), _Target)
+    target_url = f"http://127.0.0.1:{target.server_port}/steal"
+
+    class _Redirector(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", target_url)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    redirector = HTTPServer(("127.0.0.1", 0), _Redirector)
+    servers = [target, redirector]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        fetch_sas.http_json(f"http://127.0.0.1:{redirector.server_port}/", "tok")
+    except urllib.error.HTTPError as err:
+        assert err.code == 302, err.code
+    else:
+        raise AssertionError("expected HTTPError for a redirect")
+    finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+    assert seen_by_target == [], seen_by_target
 
 
 def test_extract_blob_uri_public():

@@ -203,6 +203,13 @@ def derive_urls(input_url: str, source_type: str) -> "tuple[str, str]":
     return build(resolve_path), build(mint_path)
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail on redirects; urllib would otherwise resend the bearer token to the new host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def http_json(url: str, token: str, body: "bytes | None" = None) -> dict:
     """GET (body=None) or POST a JSON request with a bearer token, return parsed JSON."""
     req = urllib.request.Request(
@@ -214,7 +221,8 @@ def http_json(url: str, token: str, body: "bytes | None" = None) -> dict:
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    with opener.open(req, timeout=30) as resp:
         return json.load(resp)
 
 

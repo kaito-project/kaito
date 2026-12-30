@@ -525,6 +525,10 @@ const (
 // approx-prefix-cache-producer is used for prefix cache awareness (no tokenizer sidecar needed).
 // kv-cache-utilization-scorer leverages vLLM KV cache events (enabled by default on vLLM pods)
 // to score endpoints by available KV cache capacity, spreading traffic away from high-pressure pods.
+// prefix-cache-scorer prefers the pod that already has the start of the prompt. Without it the pod is
+// chosen by load alone, and a returning conversation is prefilled again on another replica.
+// Its weight stays at what an idle pod gets from load-aware-scorer (10 * 0.5), so that a long queue
+// outweighs a match. With 10, conversations with one shared system prompt all went to one decode pod.
 const defaultPDPluginsConfigTemplate = `apiVersion: inference.networking.x-k8s.io/v1alpha1
 kind: EndpointPickerConfig
 plugins:
@@ -554,6 +558,7 @@ plugins:
     parameters:
       threshold: 10
   - type: kv-cache-utilization-scorer
+  - type: prefix-cache-scorer
   - type: max-score-picker
 schedulingProfiles:
   - name: prefill
@@ -563,6 +568,8 @@ schedulingProfiles:
         weight: 10
       - pluginRef: kv-cache-utilization-scorer
         weight: 5
+      - pluginRef: prefix-cache-scorer
+        weight: 5
       - pluginRef: max-score-picker
   - name: decode
     plugins:
@@ -570,6 +577,8 @@ schedulingProfiles:
       - pluginRef: load-aware-scorer
         weight: 10
       - pluginRef: kv-cache-utilization-scorer
+        weight: 5
+      - pluginRef: prefix-cache-scorer
         weight: 5
       - pluginRef: max-score-picker
 `

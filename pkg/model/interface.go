@@ -148,6 +148,12 @@ type Metadata struct {
 	// +optional
 	AttnType string `yaml:"attnType,omitempty"`
 
+	// NumKeyValueHeads is the number of KV heads that tensor parallelism shards;
+	// 1 for MLA, whose single latent KV is replicated on every TP rank. Zero when
+	// unknown.
+	// +optional
+	NumKeyValueHeads int `yaml:"numKeyValueHeads,omitempty"`
+
 	// ModelTokenLimit is the maximum number of tokens (context window) supported by the model.
 	// This field is only for best effort supported vLLM models.
 	// +optional

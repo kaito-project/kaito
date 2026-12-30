@@ -1018,7 +1018,10 @@ func (g *Generator) calculateStorageSize() string {
 	return fmt.Sprintf("%dGi", req)
 }
 
-func (g *Generator) calculateKVCacheTokenSize() (int, string) {
+// calculateKVCacheTokenSize returns the KV-cache bytes per token across all
+// layers, the number of KV heads tensor parallelism shards (1 for MLA, 0 when
+// unknown), and the attention type.
+func (g *Generator) calculateKVCacheTokenSize() (int, int, string) {
 	config := g.ModelConfig
 
 	hiddenSize := getInt(config, configKeyMap["hiddenSize"], 0)
@@ -1046,11 +1049,14 @@ func (g *Generator) calculateKVCacheTokenSize() (int, string) {
 
 	attnType := "Unknown"
 	elementsPerToken := 0
+	shardedKVHeads := 0
 
 	if kvLoraRank != -1 {
 		attnType = "MLA"
 		elementsPerToken = kvLoraRank + qkRopeHeadDim
+		shardedKVHeads = 1
 	} else if attentionHeads > 0 && kvHeads > 0 && headDim > 0 {
+		shardedKVHeads = kvHeads
 		elementsPerToken = 2 * kvHeads * headDim
 
 		if attentionHeads == kvHeads {
@@ -1066,7 +1072,7 @@ func (g *Generator) calculateKVCacheTokenSize() (int, string) {
 	// TODO: honor kv-cache quantization instead of hardcoding fp16
 	tokenSize := totalElements * 2 // fp16
 
-	return tokenSize, attnType
+	return tokenSize, shardedKVHeads, attnType
 }
 
 // MambaLayerInfo describes the hybrid (Mamba-2 / Gated DeltaNet / KDA) state footprint of
@@ -1283,8 +1289,9 @@ func (g *Generator) FinalizeParams() {
 
 	g.applyFamilyRunParams()
 
-	bpt, attnType := g.calculateKVCacheTokenSize()
+	bpt, kvHeads, attnType := g.calculateKVCacheTokenSize()
 	g.Param.Metadata.BytesPerToken = bpt
+	g.Param.Metadata.NumKeyValueHeads = kvHeads
 	g.Param.Metadata.AttnType = attnType
 
 	// Catalog models get these from loadFromCatalog; compute them for the HF path.

@@ -1024,3 +1024,35 @@ func TestMergeTextConfigWithLLMConfig(t *testing.T) {
 	// Existing top-level value should not be overwritten
 	assert.Equal(t, float64(4096), gen.ModelConfig["max_position_embeddings"])
 }
+
+func TestCalculateKVCacheTokenSizeShardedKVHeads(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		config      map[string]interface{}
+		wantHeads   int
+		wantAttType string
+	}{
+		{"GQA shards its KV heads", map[string]interface{}{
+			"hidden_size": float64(4096), "num_hidden_layers": float64(32),
+			"num_attention_heads": float64(32), "num_key_value_heads": float64(8),
+		}, 8, "GQA"},
+		{"MLA replicates one latent head", map[string]interface{}{
+			"hidden_size": float64(7168), "num_hidden_layers": float64(61),
+			"num_attention_heads": float64(128), "num_key_value_heads": float64(128),
+			"kv_lora_rank": float64(512), "qk_rope_head_dim": float64(64),
+		}, 1, "MLA"},
+		{"multi-query falls back to one head", map[string]interface{}{
+			"hidden_size": float64(4544), "num_hidden_layers": float64(32),
+			"num_attention_heads": float64(71), "multi_query": true,
+		}, 1, "MQA"},
+		{"unknown attention has no head count", map[string]interface{}{}, 0, "Unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gen := NewGenerator("test/model", "")
+			gen.ModelConfig = tc.config
+			_, heads, attnType := gen.calculateKVCacheTokenSize()
+			assert.Equal(t, tc.wantHeads, heads)
+			assert.Equal(t, tc.wantAttType, attnType)
+		})
+	}
+}

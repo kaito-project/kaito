@@ -1645,6 +1645,46 @@ func TestV41ExtendsVLLMEngineReadyTimeout(t *testing.T) {
 	}
 }
 
+func TestRunaiStreamerLimitsOMPThreadsOnGPU(t *testing.T) {
+	gpu := &sku.GPUConfig{GPUModel: "NVIDIA A100"}
+	for _, tc := range []struct {
+		name       string
+		runtime    pkgmodel.RuntimeName
+		gpuConfig  *sku.GPUConfig
+		loadFormat string
+		want       bool
+	}{
+		{name: "gpu vllm runai streamer", runtime: pkgmodel.RuntimeNameVLLM, gpuConfig: gpu, loadFormat: "runai_streamer", want: true},
+		{name: "gpu vllm default loader", runtime: pkgmodel.RuntimeNameVLLM, gpuConfig: gpu},
+		{name: "cpu vllm runai streamer", runtime: pkgmodel.RuntimeNameVLLM, loadFormat: "runai_streamer"},
+		{name: "gpu transformers", runtime: pkgmodel.RuntimeNameHuggingfaceTransformers, gpuConfig: gpu, loadFormat: "runai_streamer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := &pkgmodel.PresetParam{}
+			if tc.loadFormat != "" {
+				params.VLLM.ModelRunParams = map[string]string{"load-format": tc.loadFormat}
+			}
+			env := buildMainContainerEnv(tc.runtime, params, tc.gpuConfig, "", "")
+			var got []string
+			for _, variable := range env {
+				if variable.Name == "OMP_NUM_THREADS" {
+					got = append(got, variable.Value)
+				}
+			}
+			if tc.want && !reflect.DeepEqual(got, []string{"1"}) {
+				t.Fatalf("OMP_NUM_THREADS = %v, want [1]", got)
+			}
+			if !tc.want && len(got) > 0 {
+				t.Fatalf("unexpected OMP_NUM_THREADS = %v", got)
+			}
+			// An unstable order would make every reconcile look like a pod template change.
+			if again := buildMainContainerEnv(tc.runtime, params, tc.gpuConfig, "", ""); !reflect.DeepEqual(env, again) {
+				t.Fatalf("env order changed between builds:\n%v\n%v", env, again)
+			}
+		})
+	}
+}
+
 func TestQwen4ExpKeepsPLEOnDeviceOnA100(t *testing.T) {
 	for _, tc := range []struct {
 		gpuModel     string
@@ -2390,6 +2430,17 @@ func TestGeneratePresetInferenceNodeImageWeights(t *testing.T) {
 	}
 	if cudaHome != cudaPath {
 		t.Errorf("CUDA_HOME = %q, want %q", cudaHome, cudaPath)
+	}
+
+	// The runai_streamer load caps OpenMP threads on GPU.
+	var ompThreads string
+	for _, e := range container.Env {
+		if e.Name == "OMP_NUM_THREADS" {
+			ompThreads = e.Value
+		}
+	}
+	if ompThreads != "1" {
+		t.Errorf("OMP_NUM_THREADS = %q, want 1", ompThreads)
 	}
 
 	// KAITO_PROCESSOR points the benchmark's tokenizer resolution at the local

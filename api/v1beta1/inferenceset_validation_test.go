@@ -308,5 +308,6 @@ func TestInferenceSetChartCRDTerminationGracePeriodSeconds(t *testing.T) {
 	field, ok := crd.Spec.Versions[i].Schema.OpenAPIV3Schema.
 		Properties["spec"].Properties["template"].Properties["terminationGracePeriodSeconds"]
 	require.True(t, ok)
+	assert.Nil(t, field.Default, "a default would change InferenceSets that leave the field out")
 	assert.Equal(t, 1.0, ptr.Deref(field.Minimum, 0))
 }

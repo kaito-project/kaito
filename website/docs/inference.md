@@ -174,7 +174,8 @@ server can take longer to restart.
 Only replicas created after you set the grace period use it, including scale-up replicas
 and replacements from a `Surge` [base image upgrade](#automatic-base-image-upgrades).
 Existing replicas do not pick it up, even after an `InPlace` upgrade. To update a running
-replica, delete it so the controller recreates it with the new value.
+replica, delete its Workspace, and the controller creates a new one with the new value.
+Restarting the pod is not enough.
 
 :::note Updating the template
 The `InferenceSet` controller reconciles the replica **count** (scaling) and replica labels. It does not currently perform an in-place rolling update of existing replicas when you edit other `spec.template` fields (such as inference parameters or adapters) — the one exception is the base image, which can be rolled out automatically via [Automatic base image upgrades](#automatic-base-image-upgrades). To apply other template changes today, recreate the `InferenceSet` (or delete individual replicas so the controller recreates them from the updated template).

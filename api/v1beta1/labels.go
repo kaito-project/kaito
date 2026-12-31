@@ -119,7 +119,8 @@ const (
 
 	// AnnotationTerminationGracePeriodSeconds overrides the termination grace period
 	// of the inference pods. InferenceSets set it on their Workspaces from
-	// spec.template.terminationGracePeriodSeconds. The value is an integer of at least 1.
+	// spec.template.terminationGracePeriodSeconds, which wins over the same annotation
+	// in the template. The value is an integer of at least 1.
 	AnnotationTerminationGracePeriodSeconds = KAITOPrefix + "termination-grace-period-seconds"
 )
 

@@ -920,6 +920,9 @@ func TestNewWorkspaceForInferenceSetTerminationGracePeriod(t *testing.T) {
 	is.Spec.Template.Annotations = map[string]string{key: "120"}
 	assert.Equal(t, "300", NewWorkspaceForInferenceSet(context.Background(), is).Annotations[key], "the field must win over the annotation")
 	assert.Equal(t, map[string]string{key: "120"}, is.Spec.Template.Annotations, "the InferenceSet must not be modified")
+
+	is.Spec.Template.TerminationGracePeriodSeconds = nil
+	assert.Equal(t, "120", NewWorkspaceForInferenceSet(context.Background(), is).Annotations[key], "without the field, the annotation applies")
 }
 
 func TestValidateWorkspaceForInferenceSet(t *testing.T) {

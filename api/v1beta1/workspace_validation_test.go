@@ -2108,6 +2108,11 @@ func TestWorkspaceValidatePerformanceModeAnnotation(t *testing.T) {
 			wantErr:     true,
 		},
 		{
+			name:        "termination grace period of 1 is valid",
+			annotations: map[string]string{AnnotationTerminationGracePeriodSeconds: "1"},
+			wantErr:     false,
+		},
+		{
 			name:        "termination grace period of 300 is valid",
 			annotations: map[string]string{AnnotationTerminationGracePeriodSeconds: "300"},
 			wantErr:     false,

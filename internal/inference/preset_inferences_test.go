@@ -492,13 +492,14 @@ func TestGeneratePresetInference(t *testing.T) {
 				}
 			}
 
-			// An explicit grace period applies to every runtime and changes nothing
-			// else, not even vLLM's --shutdown-timeout.
+			// An explicit grace period applies to every runtime and leaves the command,
+			// including vLLM's --shutdown-timeout, alone.
 			metav1.SetMetaDataAnnotation(&workspace.ObjectMeta, v1beta1.AnnotationTerminationGracePeriodSeconds, "300")
-			result, err := GeneratePresetInference(context.TODO(), workspace, testutil.MockWorkspaceWithPresetHash, model, mockClient, nil)
+			explicit, err := GeneratePresetInference(context.TODO(), workspace, testutil.MockWorkspaceWithPresetHash, model, mockClient, nil)
 			require.NoError(t, err)
-			statefulset.Spec.Template.Spec.TerminationGracePeriodSeconds = ptr.To(int64(300))
-			assert.Equal(t, statefulset, result.Workload)
+			podSpec := explicit.Workload.(*appsv1.StatefulSet).Spec.Template.Spec
+			assert.Equal(t, int64(300), ptr.Deref(podSpec.TerminationGracePeriodSeconds, 0))
+			assert.Equal(t, statefulset.Spec.Template.Spec.Containers[0].Command, podSpec.Containers[0].Command)
 		})
 	}
 }

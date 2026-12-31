@@ -16,6 +16,7 @@ package v1beta1
 import (
 	"context"
 	"path"
+	"strconv"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -115,6 +116,12 @@ const (
 	// weights live, one subdirectory per preset (see GetLocalWeightsPath). Used
 	// when kaito.sh/use-local-weights is enabled.
 	LocalWeightsHostPathPrefix = "/opt/kaito/models"
+
+	// AnnotationTerminationGracePeriodSeconds overrides the termination grace period
+	// of the inference pods. InferenceSets set it on their Workspaces from
+	// spec.template.terminationGracePeriodSeconds, which wins over the same annotation
+	// in the template. The value is an integer of at least 1.
+	AnnotationTerminationGracePeriodSeconds = KAITOPrefix + "termination-grace-period-seconds"
 )
 
 // Model streaming and mirror annotations on a Workspace.
@@ -252,6 +259,16 @@ func GetPerformanceMode(ws *Workspace) string {
 		return v
 	}
 	return PerformanceModeBalanced
+}
+
+// GetTerminationGracePeriodSeconds returns the termination grace period annotation
+// value, or nil when the annotation is absent or is not an integer of at least 1.
+func GetTerminationGracePeriodSeconds(ws *Workspace) *int64 {
+	seconds, err := strconv.ParseInt(ws.Annotations[AnnotationTerminationGracePeriodSeconds], 10, 64)
+	if err != nil || seconds < 1 {
+		return nil
+	}
+	return &seconds
 }
 
 // UseLocalWeights reports whether the workspace opts into loading model weights

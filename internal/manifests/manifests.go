@@ -371,6 +371,10 @@ func GenerateManifestWithPodTemplate(workspaceObj *kaitov1beta1.Workspace, toler
 		templateCopy.Spec.Tolerations = append(templateCopy.Spec.Tolerations, tolerations...)
 	}
 
+	if seconds := kaitov1beta1.GetTerminationGracePeriodSeconds(workspaceObj); seconds != nil {
+		templateCopy.Spec.TerminationGracePeriodSeconds = seconds
+	}
+
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      workspaceObj.Name,

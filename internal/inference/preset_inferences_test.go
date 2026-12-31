@@ -491,6 +491,15 @@ func TestGeneratePresetInference(t *testing.T) {
 					t.Errorf("%s: expected adapter volume %s not found", k, tc.expectedVolume)
 				}
 			}
+
+			// An explicit grace period applies to every runtime and leaves the command,
+			// including vLLM's --shutdown-timeout, alone.
+			metav1.SetMetaDataAnnotation(&workspace.ObjectMeta, v1beta1.AnnotationTerminationGracePeriodSeconds, "300")
+			explicit, err := GeneratePresetInference(context.TODO(), workspace, testutil.MockWorkspaceWithPresetHash, model, mockClient, nil)
+			require.NoError(t, err)
+			podSpec := explicit.Workload.(*appsv1.StatefulSet).Spec.Template.Spec
+			assert.Equal(t, int64(300), ptr.Deref(podSpec.TerminationGracePeriodSeconds, 0))
+			assert.Equal(t, statefulset.Spec.Template.Spec.Containers[0].Command, podSpec.Containers[0].Command)
 		})
 	}
 }

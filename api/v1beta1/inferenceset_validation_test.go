@@ -15,10 +15,16 @@ package v1beta1
 
 import (
 	"context"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 
 	"github.com/kaito-project/kaito/pkg/model"
@@ -285,4 +291,23 @@ func TestInferenceSetValidateAdapterImmutability(t *testing.T) {
 		assertContains(t, err, `adapter volume type "hostPath" is not supported`, true)
 		assertContains(t, err, "spec.template.inference.adapters[0].source.volumeSource", true)
 	})
+}
+
+// Helm installs the chart copy of the CRD, and the API server drops fields that
+// the installed CRD does not declare.
+func TestInferenceSetChartCRDTerminationGracePeriodSeconds(t *testing.T) {
+	raw, err := os.ReadFile("../../charts/kaito/workspace/templates/kaito.sh_inferencesets.yaml")
+	require.NoError(t, err)
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	require.NoError(t, yaml.Unmarshal(raw, crd))
+	i := slices.IndexFunc(crd.Spec.Versions, func(v apiextensionsv1.CustomResourceDefinitionVersion) bool {
+		return v.Name == GroupVersion.Version
+	})
+	require.NotEqual(t, -1, i)
+
+	field, ok := crd.Spec.Versions[i].Schema.OpenAPIV3Schema.
+		Properties["spec"].Properties["template"].Properties["terminationGracePeriodSeconds"]
+	require.True(t, ok)
+	assert.Nil(t, field.Default, "a default would change InferenceSets that leave the field out")
+	assert.Equal(t, 1.0, ptr.Deref(field.Minimum, 0))
 }

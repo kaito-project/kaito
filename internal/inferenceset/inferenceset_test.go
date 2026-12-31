@@ -576,6 +576,8 @@ func TestMarshalInferenceSetFields(t *testing.T) {
 		// Verify the structure
 		assert.Contains(t, result, "Spec")
 		assert.Len(t, result, 1) // Only Spec field should be present
+		// An unset field must not change the hash of existing InferenceSets.
+		assert.NotContains(t, string(jsonData), "terminationGracePeriodSeconds")
 	})
 
 	t.Run("Should exclude Status field", func(t *testing.T) {
@@ -905,6 +907,22 @@ func TestNewWorkspaceForInferenceSetPropagatesRuntimeAnnotation(t *testing.T) {
 
 	ws := NewWorkspaceForInferenceSet(context.Background(), is)
 	assert.Equal(t, "transformers", ws.Annotations[kaitov1beta1.AnnotationWorkspaceRuntime])
+}
+
+func TestNewWorkspaceForInferenceSetTerminationGracePeriod(t *testing.T) {
+	const key = kaitov1beta1.AnnotationTerminationGracePeriodSeconds
+	is := &kaitov1beta1.InferenceSet{ObjectMeta: metav1.ObjectMeta{Name: "test-is", Namespace: "default"}}
+	assert.NotContains(t, NewWorkspaceForInferenceSet(context.Background(), is).Annotations, key)
+
+	is.Spec.Template.TerminationGracePeriodSeconds = lo.ToPtr(int64(300))
+	assert.Equal(t, "300", NewWorkspaceForInferenceSet(context.Background(), is).Annotations[key])
+
+	is.Spec.Template.Annotations = map[string]string{key: "120"}
+	assert.Equal(t, "300", NewWorkspaceForInferenceSet(context.Background(), is).Annotations[key], "the field must win over the annotation")
+	assert.Equal(t, map[string]string{key: "120"}, is.Spec.Template.Annotations, "the InferenceSet must not be modified")
+
+	is.Spec.Template.TerminationGracePeriodSeconds = nil
+	assert.Equal(t, "120", NewWorkspaceForInferenceSet(context.Background(), is).Annotations[key], "without the field, the annotation applies")
 }
 
 func TestValidateWorkspaceForInferenceSet(t *testing.T) {

@@ -448,6 +448,7 @@ func TestReconcileExistingWorkspaceMetadata(t *testing.T) {
 			v1beta1.AnnotationEnableSpeculativeDecoding: "true",
 			v1beta1.AnnotationCapacityType:              v1beta1.CapacityTypeSpot,
 		}
+		iObj.Spec.Template.TerminationGracePeriodSeconds = lo.ToPtr(int64(300))
 
 		desired := inferencesetpkg.NewWorkspaceForInferenceSet(context.Background(), iObj)
 		ws := testutil.MockWorkspaceWithPresetVLLM.DeepCopy()
@@ -475,6 +476,7 @@ func TestReconcileExistingWorkspaceMetadata(t *testing.T) {
 		assert.Equal(t, "true", ws.Annotations[v1beta1.AnnotationEnableSpeculativeDecoding])
 		assert.Equal(t, string(model.RuntimeNameVLLM), ws.Annotations[v1beta1.AnnotationWorkspaceRuntime])
 		assert.Equal(t, v1beta1.CapacityTypeSpot, ws.Annotations[v1beta1.AnnotationCapacityType])
+		assert.NotContains(t, ws.Annotations, v1beta1.AnnotationTerminationGracePeriodSeconds, "existing Workspaces keep their grace period")
 		assert.Equal(t, "hash", ws.Annotations["workspace.kaito.io/hash"])
 		assert.Equal(t, "3", ws.Annotations["workspace.kaito.io/revision"])
 		assert.Equal(t, "ts", ws.Annotations["kaito.sh/upgrade-start-time"])

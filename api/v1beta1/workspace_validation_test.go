@@ -2107,6 +2107,31 @@ func TestWorkspaceValidatePerformanceModeAnnotation(t *testing.T) {
 			annotations: map[string]string{AnnotationUseLocalWeights: "yes"},
 			wantErr:     true,
 		},
+		{
+			name:        "termination grace period of 1 is valid",
+			annotations: map[string]string{AnnotationTerminationGracePeriodSeconds: "1"},
+			wantErr:     false,
+		},
+		{
+			name:        "termination grace period of 300 is valid",
+			annotations: map[string]string{AnnotationTerminationGracePeriodSeconds: "300"},
+			wantErr:     false,
+		},
+		{
+			name:        "termination grace period of 0 is invalid",
+			annotations: map[string]string{AnnotationTerminationGracePeriodSeconds: "0"},
+			wantErr:     true,
+		},
+		{
+			name:        "negative termination grace period is invalid",
+			annotations: map[string]string{AnnotationTerminationGracePeriodSeconds: "-1"},
+			wantErr:     true,
+		},
+		{
+			name:        "non-integer termination grace period is invalid",
+			annotations: map[string]string{AnnotationTerminationGracePeriodSeconds: "5m"},
+			wantErr:     true,
+		},
 	}
 
 	for _, tt := range tests {

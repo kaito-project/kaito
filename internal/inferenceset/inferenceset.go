@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -146,6 +147,12 @@ func NewWorkspaceForInferenceSet(ctx context.Context, iObj *kaitov1beta1.Inferen
 			annotations = make(map[string]string)
 		}
 		annotations[kaitov1beta1.AnnotationDisableBenchmark] = "true"
+	}
+	if seconds := iObj.Spec.Template.TerminationGracePeriodSeconds; seconds != nil {
+		if annotations == nil {
+			annotations = make(map[string]string)
+		}
+		annotations[kaitov1beta1.AnnotationTerminationGracePeriodSeconds] = strconv.FormatInt(*seconds, 10)
 	}
 
 	// Start with labels from the template metadata, then add controller labels.

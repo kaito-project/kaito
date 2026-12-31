@@ -51,6 +51,15 @@ type InferenceSetTemplate struct {
 	// +optional
 	Resource  InferenceSetResourceSpec `json:"resource"`
 	Inference InferenceSpec            `json:"inference"`
+	// TerminationGracePeriodSeconds is the pod termination grace period of replicas
+	// created after it is set; existing replicas are not updated. It overrides a value
+	// in inference.template. When unset, single-node vLLM pods get 60 seconds, and other
+	// pods keep the value in inference.template or the Kubernetes default of 30.
+	// Single-node vLLM stops draining requests at its own shutdown-timeout (50 seconds
+	// by default), so raise both to give requests more time to finish.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
 }
 
 // AutoUpgradeStrategy describes how the controller replaces Workspaces when a

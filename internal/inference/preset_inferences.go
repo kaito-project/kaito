@@ -792,6 +792,9 @@ func GenerateInferencePodSpec(gpuConfig *sku.GPUConfig, numNodes int, streamingM
 		setInferenceContainers(spec, ctx.Workspace.Name, GetBaseImageName(baseImage), commands, resourceReq,
 			volumeMounts, mainContainerEnv, readinessTimeout, vllmPort, cudaHome, ports)
 		setVLLMGracefulShutdown(spec, runtimeName, !isCPUInference && shouldUseDistributedInference(ctx, numNodes))
+		if seconds := v1beta1.GetTerminationGracePeriodSeconds(ctx.Workspace); seconds != nil {
+			spec.TerminationGracePeriodSeconds = seconds
+		}
 
 		applyInferenceRoleEnv(ctx.Workspace.Labels, ctx.Workspace.Name, spec)
 

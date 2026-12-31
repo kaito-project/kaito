@@ -202,6 +202,12 @@ func (w *Workspace) validateAnnotations() (errs *apis.FieldError) {
 			))
 		}
 	}
+	if v, ok := annotations[AnnotationTerminationGracePeriodSeconds]; ok && GetTerminationGracePeriodSeconds(w) == nil {
+		errs = errs.Also(apis.ErrInvalidValue(
+			fmt.Sprintf("%q must be an integer of at least 1", v),
+			fmt.Sprintf("metadata.annotations[%s]", AnnotationTerminationGracePeriodSeconds),
+		))
+	}
 	return errs
 }
 

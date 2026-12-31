@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 
 	kaitov1alpha1 "github.com/kaito-project/kaito/api/v1alpha1"
 	kaitov1beta1 "github.com/kaito-project/kaito/api/v1beta1"
@@ -463,4 +464,27 @@ func TestGenerateServiceManifest_KVEventsPort(t *testing.T) {
 	hf := newWS(string(pkgmodel.RuntimeNameHuggingfaceTransformers))
 	hfCIP := GenerateServiceManifest(hf, corev1.ServiceTypeClusterIP)
 	assert.False(t, hasKVEvents(hfCIP), "non-vLLM ClusterIP Service must not expose kv-events port")
+}
+
+func TestGenerateManifestWithPodTemplateTerminationGracePeriod(t *testing.T) {
+	annotations := map[string]string{kaitov1beta1.AnnotationTerminationGracePeriodSeconds: "300"}
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		template    *int64
+		want        int64
+	}{
+		{name: "annotation only", annotations: annotations, want: 300},
+		{name: "template value only", template: ptr.To(int64(120)), want: 120},
+		{name: "annotation wins over template value", annotations: annotations, template: ptr.To(int64(120)), want: 300},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := testutil.MockWorkspaceWithInferenceTemplate.DeepCopy()
+			ws.Annotations = tt.annotations
+			ws.Inference.Template.Spec.TerminationGracePeriodSeconds = tt.template
+			ss := GenerateManifestWithPodTemplate(ws, nil)
+			assert.Equal(t, tt.want, ptr.Deref(ss.Spec.Template.Spec.TerminationGracePeriodSeconds, 0))
+		})
+	}
 }

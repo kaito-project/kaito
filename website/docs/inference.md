@@ -63,6 +63,7 @@ spec:
 | `spec.template.inference.preset.name` | Yes | The model to serve — a Hugging Face model card ID or a KAITO preset name. |
 | `spec.template.inference.adapters` | No | One or more LoRA adapters to merge at serving time. |
 | `spec.template.inference.config` | No | Name of a ConfigMap holding custom vLLM runtime parameters. |
+| `spec.template.terminationGracePeriodSeconds` | No | Seconds the inference pods may take to shut down (minimum `1`). Available in v1beta1 only; updating the `InferenceSet` through v1alpha1 removes it. Applies only to replicas created after it is set, and overrides the value in a custom pod template (`spec.template.inference.template`). If unset, single-node vLLM pods get 60, a custom template keeps its own value, and other pods get the Kubernetes default of 30. See [Graceful scale-down](#graceful-scale-down). |
 | `spec.autoUpgrade` | No | Configures automatic base image upgrades of replicas after a controller upgrade. See [Automatic base image upgrades](#automatic-base-image-upgrades). |
 
 ### Selecting BYO nodes
@@ -130,22 +131,50 @@ The controller adds or removes replicas to match the new count. When scaling dow
 
 Single-node vLLM workloads drain gracefully on a best-effort basis when a replica is
 removed. Kubernetes first marks the pod as terminating, which removes it from routing, and
-vLLM then has up to 50 seconds to finish in-flight requests within the pod's 60-second
-termination grace period. Requests that take longer than 50 seconds can still be
+by default vLLM then has up to 50 seconds to finish in-flight requests within the pod's
+60-second termination grace period. Requests that take longer can still be
 interrupted, and a small routing-event delay can allow a late request to reach a draining
-pod. Multi-node (Ray) inference does not drain and keeps the default termination behavior.
+pod. Multi-node (Ray) inference does not drain. Leave the grace period at its default
+there: a longer one does not save requests, and the worker pods can hold their GPUs until
+it ends.
 
-You can override vLLM's drain timeout through the referenced inference ConfigMap:
+You can change the grace period with `spec.template.terminationGracePeriodSeconds`, and
+vLLM's drain timeout with `shutdown-timeout` in the referenced inference ConfigMap. For a
+longer drain, raise both. When `shutdown-timeout` expires, vLLM aborts the requests that
+are left, so raising only the grace period does not give requests more time. When the
+grace period ends, Kubernetes kills the pod, so keep `shutdown-timeout` below it. KAITO's
+defaults leave 10 seconds between the two, as does this example:
 
 ```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: my-inference-params
 data:
   inference_config.yaml: |
     vllm:
-      shutdown-timeout: 45
+      shutdown-timeout: 290
+---
+apiVersion: kaito.sh/v1beta1
+kind: InferenceSet
+# Other required fields are left out here
+spec:
+  template:
+    terminationGracePeriodSeconds: 300
+    inference:
+      config: "my-inference-params"
 ```
 
-ConfigMap parameters are applied after KAITO's defaults, so this value wins. Values above
-50 seconds are not guaranteed to finish within KAITO's fixed pod grace period.
+ConfigMap parameters are applied after KAITO's defaults, so the ConfigMap value wins. Even
+with both settings raised, the extra time is not guaranteed: for example, node maintenance
+or a spot eviction can end the pod sooner. A longer grace period also has a cost: a
+removed replica's pod, and therefore its GPU node, can stay around for longer, and a hung
+server can take longer to restart.
+
+Only replicas created after you set the grace period use it, including scale-up replicas
+and replacements from a `Surge` [base image upgrade](#automatic-base-image-upgrades).
+Existing replicas do not pick it up, even after an `InPlace` upgrade. To update a running
+replica, delete it so the controller recreates it with the new value.
 
 :::note Updating the template
 The `InferenceSet` controller reconciles the replica **count** (scaling) and replica labels. It does not currently perform an in-place rolling update of existing replicas when you edit other `spec.template` fields (such as inference parameters or adapters) — the one exception is the base image, which can be rolled out automatically via [Automatic base image upgrades](#automatic-base-image-upgrades). To apply other template changes today, recreate the `InferenceSet` (or delete individual replicas so the controller recreates them from the updated template).

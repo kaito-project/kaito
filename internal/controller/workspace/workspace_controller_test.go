@@ -768,6 +768,8 @@ func TestSyncInferenceMutablePodSpec(t *testing.T) {
 
 	t.Run("preserves target-dependent fields for same-runtime mutable spec refresh", func(t *testing.T) {
 		existing, desired := makeSpecs()
+		existing.TerminationGracePeriodSeconds = lo.ToPtr(int64(900))
+		desired.TerminationGracePeriodSeconds = lo.ToPtr(int64(300))
 		originalImage := existing.Containers[0].Image
 		originalResources := existing.Containers[0].Resources.DeepCopy()
 		originalStartupProbe := existing.Containers[0].StartupProbe.DeepCopy()
@@ -788,6 +790,7 @@ func TestSyncInferenceMutablePodSpec(t *testing.T) {
 		assert.Equal(t, *originalStartupProbe, *existing.Containers[0].StartupProbe)
 		assert.Equal(t, originalTolerations, existing.Tolerations)
 		assert.Equal(t, *originalAffinity, *existing.Affinity)
+		assert.Equal(t, int64(900), *existing.TerminationGracePeriodSeconds)
 	})
 }
 

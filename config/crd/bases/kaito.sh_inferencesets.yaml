@@ -797,6 +797,17 @@ spec:
                         - mode
                         type: object
                     type: object
+                  terminationGracePeriodSeconds:
+                    description: |-
+                      TerminationGracePeriodSeconds is the pod termination grace period of replicas
+                      created after it is set; existing replicas are not updated. It overrides a value
+                      in inference.template. When unset, single-node vLLM pods get 60 seconds, and other
+                      pods keep the value in inference.template or the Kubernetes default of 30.
+                      Single-node vLLM stops draining requests at its own shutdown-timeout (50 seconds
+                      by default), so raise both to give requests more time to finish.
+                    format: int64
+                    minimum: 1
+                    type: integer
                 required:
                 - inference
                 type: object
